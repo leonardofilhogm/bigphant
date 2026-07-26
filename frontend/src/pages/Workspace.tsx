@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog"
 import { EditModeDialog } from "@/components/EditModeDialog"
 import { LicensePanel } from "@/components/LicensePanel"
+import { SupportPaywallBadge } from "@/components/SupportPaywallBadge"
+import { UpdateBadge } from "@/components/UpdateBadge"
 import { Sidebar } from "@/components/Sidebar"
 import { TableOverview } from "@/components/TableOverview"
 import { TableView } from "@/pages/TableView"
@@ -23,6 +25,9 @@ import { UserManager } from "@/components/maintenance/UserManager"
 import { DatabaseCreator } from "@/components/maintenance/DatabaseCreator"
 import { ServerActivity } from "@/components/maintenance/ServerActivity"
 import { MaintenanceTools } from "@/components/maintenance/MaintenanceTools"
+import { AISettingsDialog } from "@/components/AISettingsDialog"
+import { AIApprovalDialog } from "@/components/AIApprovalDialog"
+import { DBContextEditor } from "@/components/DBContextEditor"
 import { Settings } from "@/pages/Settings"
 import { DestructiveOpModal } from "@/components/DestructiveOpModal"
 import { TransactionBar, type TxEntry } from "@/components/TransactionBar"
@@ -37,7 +42,15 @@ import { useShortcuts } from "@/lib/useShortcuts"
 import { useMenuEvents } from "@/lib/useMenuEvents"
 import { api } from "@/lib/api"
 import type { LicenseInfo } from "@/lib/license-types"
-import type { AppSettings, ConnectionMeta, EditMode, Entity, TableSummary } from "@/lib/types"
+import { defaultAppSettings } from "@/lib/types"
+import type {
+  AIDataPolicy,
+  AppSettings,
+  ConnectionMeta,
+  EditMode,
+  Entity,
+  TableSummary,
+} from "@/lib/types"
 
 type Tab =
   | { id: string; kind: "table"; table: string; sub: "data" | "structure" }
@@ -53,6 +66,9 @@ interface PendingDestructive {
   sql: string
   blocked: boolean
   run: () => Promise<void>
+  // Invoked when the user cancels/closes the modal instead of confirming —
+  // lets a caller (the SQL editor's Run All sequencer) know to stop.
+  onCancel?: () => void
 }
 
 interface WorkspaceProps {
@@ -69,6 +85,7 @@ interface WorkspaceProps {
   onManageLicense?: () => void
   onReplayWelcome?: () => void
   onLicenseSignOut?: () => void
+  onLicenseRefresh?: () => void
 }
 
 // Row-editing method shown as a single icon on the topbar (lock metaphor):
@@ -89,6 +106,7 @@ export function Workspace({
   onManageLicense,
   onReplayWelcome,
   onLicenseSignOut,
+  onLicenseRefresh,
 }: WorkspaceProps) {
   const canExport = license?.features.export ?? false
   const canModifySchema = license?.features.modify_schema ?? false
@@ -172,12 +190,16 @@ export function Workspace({
   const [editModeOpen, setEditModeOpen] = useState(false)
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [switcherOpen, setSwitcherOpen] = useState(false)
+const [dbPickerSignal, setDbPickerSignal] = useState(0)
   const [tableSwitcherOpen, setTableSwitcherOpen] = useState(false)
   const [newConnOpen, setNewConnOpen] = useState(false)
   const [maintUsersOpen, setMaintUsersOpen] = useState(false)
   const [maintDatabaseOpen, setMaintDatabaseOpen] = useState(false)
   const [maintActivityOpen, setMaintActivityOpen] = useState(false)
   const [maintToolsOpen, setMaintToolsOpen] = useState(false)
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false)
+  const [editorRequest, setEditorRequest] = useState<{ sql: string; seq: number } | null>(null)
+  const [aiContextOpen, setAiContextOpen] = useState(false)
 
   // Switches this window to another saved connection without dropping to the
   // connection-list screen. Rolls back any open transaction first, swaps the
@@ -189,9 +211,7 @@ export function Workspace({
   }
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [settings, setSettings] = useState<AppSettings>({
-    allow_destructive_without_where: false,
-    default_transaction_mode: "auto_commit",
-    theme: "system",
+    ...defaultAppSettings,
     onboarding_completed: true,
   })
   const [readOnly, setReadOnly] = useState(connection.read_only)
@@ -231,10 +251,9 @@ export function Workspace({
 
   async function createDatabase(name: string) {
     if (connection.driver === "postgres") return
-    const escaped = name.replaceAll("`", "``")
-    await api.executeRaw(`CREATE DATABASE \`${escaped}\``, { bypass_destructive_check: false, database: "" })
+    await api.createDatabase({ name, charset: "", collation: "", encoding: "", owner: "" })
     await refreshDatabases()
-    toast.success(`Database \`${name}\` created`)
+    toast.success(`Database ${name} created`)
   }
 
   function changeSettings(next: AppSettings) {
@@ -242,6 +261,29 @@ export function Workspace({
     api
       .updateSettings(next)
       .catch((e) => toast.error("Failed to save settings", { description: String(e) }))
+  }
+
+  // Row panel's Form/JSON preference — one global setting shared by every
+  // table/view in this window (row-panel-json-view spec S2).
+  const rowPanelView = settings.row_panel_view === "json" ? "json" : "form"
+  function changeRowPanelView(mode: "form" | "json") {
+    changeSettings({ ...settings, row_panel_view: mode })
+  }
+
+  // Filter bar's Grid/Plain SQL choice, persisted per table (not per
+  // connection-wide) since a raw WHERE expression only makes sense for the
+  // table it was written against.
+  function filterModeKey(table: string) {
+    return `${connection.id}:${namespace}:${table}`
+  }
+  function filterModeFor(table: string): "grid" | "sql" {
+    return settings.filter_mode_by_table?.[filterModeKey(table)] === "sql" ? "sql" : "grid"
+  }
+  function changeFilterMode(table: string, mode: "grid" | "sql") {
+    changeSettings({
+      ...settings,
+      filter_mode_by_table: { ...settings.filter_mode_by_table, [filterModeKey(table)]: mode },
+    })
   }
 
   const active = tabs.find((t) => t.id === activeId) ?? null
@@ -315,6 +357,13 @@ export function Workspace({
     setDbActive(tabKey, "sql")
   }
 
+  // Hand a statement to the SQL editor — used by the AI Assistant so a result
+  // can be reopened in the real DataGrid.
+  function openSqlWith(sql: string) {
+    setEditorRequest((prev) => ({ sql, seq: (prev?.seq ?? 0) + 1 }))
+    openSql()
+  }
+
   function openAI() {
     const existing = tabs.find((t) => t.kind === "ai")
     if (existing) {
@@ -380,30 +429,65 @@ export function Workspace({
     setDataVersion((v) => v + 1)
   }
 
-  // Raw SQL (TRUNCATE/DROP/ALTER from the sidebar & structure view) routes
-  // through the server-side destructive check, which decides block vs. confirm.
-  async function runRawSQL(sql: string) {
-    try {
-      const res = await api.executeRaw(sql, { bypass_destructive_check: false, database: namespace })
-      if (res.status === "destructive_blocked") {
-        setPending({ sql, blocked: true, run: async () => {} })
-      } else if (res.status === "destructive_confirm") {
-        setPending({
-          sql,
-          blocked: false,
-          run: async () => {
-            await api.executeRaw(sql, { bypass_destructive_check: true, database: namespace })
-            toast.success("Statement executed")
-            afterMutation()
+  // Drop table (M6): close any open tab for the dropped table.
+  function handleTableDropped(tableName: string) {
+    const tab = tabs.find((t) => t.kind === "table" && t.table === tableName)
+    if (tab) closeTab(tab.id)
+    afterMutation()
+  }
+
+  // Rename/Duplicate/Drop table make the AI schema context stale (§5.4) — if
+  // AI is enabled for this database, offer a one-click regenerate.
+  function notifySchemaChanged() {
+    afterMutation()
+    api
+      .aiAssistantStatus(namespace)
+      .then((status) => {
+        if (!status.enabled) return
+        toast("Schema changed", {
+          description: "The AI schema context may be out of date.",
+          action: {
+            label: "Regenerate AI context",
+            onClick: () => {
+              api
+                .generateDBContext(namespace)
+                .then(() => toast.success("AI context regenerated"))
+                .catch((e) =>
+                  toast.error("Failed to regenerate context", { description: String(e) })
+                )
+            },
           },
         })
-      } else {
-        toast.success(res.is_query ? "Query executed" : `${res.affected_rows} row(s) affected`)
-        afterMutation()
-      }
-    } catch (e) {
-      toast.error("Execution failed", { description: String(e) })
-    }
+      })
+      .catch(() => {})
+  }
+
+  // Drop database (M8): if the dropped database was the active one, clear it
+  // so refreshDatabases' fallback picks a remaining database.
+  function handleDatabaseDropped(name: string) {
+    if (name === database) setDatabase("")
+    refreshDatabases()
+  }
+
+  // SQL editor's Run All sequencer (SqlEditor.tsx) pauses on a
+  // destructive_confirm response and hands us the SQL plus a resume/abort
+  // pair; `resume` re-executes that one statement with the bypass flag and
+  // continues the run, `abort` (Cancel) marks the rest skipped. The
+  // sequencer itself owns onMutate debouncing, so this wrapper only surfaces
+  // resume's own execution errors — it does not call afterMutation.
+  function confirmSqlStatement(sql: string, resume: () => Promise<void>, abort: () => void) {
+    setPending({
+      sql,
+      blocked: false,
+      run: async () => {
+        try {
+          await resume()
+        } catch (e) {
+          toast.error("Execution failed", { description: String(e) })
+        }
+      },
+      onCancel: abort,
+    })
   }
 
   async function changeDatabase(next: string) {
@@ -485,12 +569,31 @@ export function Workspace({
       "menu:close-all-tabs": closeAllTabs,
       "menu:toggle-sidebar": () => setSidebarOpen((s) => !s),
       "menu:switch-connection": () => setSwitcherOpen(true),
+      "menu:switch-database": () => setDbPickerSignal((n) => n + 1),
       "menu:settings": () => setSettingsOpen(true),
       "menu:license": () => setLicenseOpen(true),
       "menu:maint-users": () => setMaintUsersOpen(true),
       "menu:maint-database": () => setMaintDatabaseOpen(true),
       "menu:maint-activity": () => setMaintActivityOpen(true),
       "menu:maint-tools": () => setMaintToolsOpen(true),
+      "menu:ai-settings": () => setAiSettingsOpen(true),
+      "menu:ai-context": () => setAiContextOpen(true),
+      // The native menu sends the value the click should produce, so these just
+      // persist it; SetAIPolicy rebuilds the menu to keep its state in sync.
+      "menu:ai-policy": (policy: AIDataPolicy) => {
+        api
+          .getAIPolicy()
+          .then((p) => api.setAIPolicy(policy, p.require_approval))
+          .catch((e) => toast.error(e instanceof Error ? e.message : "Could not set data policy"))
+      },
+      "menu:ai-approval": (requireApproval: boolean) => {
+        api
+          .getAIPolicy()
+          .then((p) => api.setAIPolicy(p.data_policy, requireApproval))
+          .catch((e) =>
+            toast.error(e instanceof Error ? e.message : "Could not change approval setting")
+          )
+      },
     },
     isActive
   )
@@ -546,6 +649,8 @@ export function Workspace({
               return <Icon className="size-4" />
             })()}
           </Button>
+          <UpdateBadge />
+          <SupportPaywallBadge license={license} />
           {license && (
             <Button
               variant="ghost"
@@ -606,7 +711,10 @@ export function Workspace({
           databases={databases}
           database={database}
           onDatabaseChange={changeDatabase}
+          openPickerSignal={dbPickerSignal}
           onCreateDatabase={createDatabase}
+          onRefreshDatabases={refreshDatabases}
+          onDatabaseDropped={handleDatabaseDropped}
           schemas={connection.driver === "postgres" ? schemas : undefined}
           schema={connection.driver === "postgres" ? schemaName : undefined}
           onSchemaChange={connection.driver === "postgres" ? setSchemaName : undefined}
@@ -618,7 +726,14 @@ export function Workspace({
           activeEntityId={activeEntityId}
           onOpenTable={openTable}
           onOpenEntity={openEntity}
-          onDestructive={runRawSQL}
+          canModifySchema={canModifySchema}
+          canExport={canExport}
+          isExplicit={isExplicit}
+          onPlanRequired={onPlanRequired}
+          onMutated={afterMutation}
+          onRenamed={(oldName, newName) => handleStructureChange(oldName, newName)}
+          onDropped={handleTableDropped}
+          onSchemaChanged={notifySchemaChanged}
         />
         )}
         <div className="flex min-w-0 flex-1 flex-col">
@@ -629,9 +744,16 @@ export function Workspace({
                 database={namespace}
                 tables={tables}
                 loading={loadingTables}
+                driver={connection.driver}
+                canModifySchema={canModifySchema}
+                canExport={canExport}
+                isExplicit={isExplicit}
                 onOpenTable={openTable}
-                onDestructive={runRawSQL}
-                identQuote={connection.driver === "postgres" ? '"' : "`"}
+                onPlanRequired={onPlanRequired}
+                onMutated={afterMutation}
+                onRenamed={(oldName, newName) => handleStructureChange(oldName, newName)}
+                onDropped={handleTableDropped}
+                onSchemaChanged={notifySchemaChanged}
               />
             </div>
           ) : (
@@ -722,6 +844,10 @@ export function Workspace({
                           sub={t.sub}
                           subOptions={["data", "structure"]}
                           onSubChange={(s) => setSub(t.id, s as "data" | "structure")}
+                          rowPanelView={rowPanelView}
+                          onRowPanelViewChange={changeRowPanelView}
+                          filterMode={filterModeFor(t.table)}
+                          onFilterModeChange={(mode) => changeFilterMode(t.table, mode)}
                         />
                       </div>
                       <div className={cn("h-full", t.sub !== "structure" && "hidden")}>
@@ -752,6 +878,10 @@ export function Workspace({
                           isExplicit={isExplicit}
                           txVersion={txVersion}
                           readOnly
+                          rowPanelView={rowPanelView}
+                          onRowPanelViewChange={changeRowPanelView}
+                          filterMode={filterModeFor(viewFetchName(t.entity))}
+                          onFilterModeChange={(mode) => changeFilterMode(viewFetchName(t.entity), mode)}
                         />
                       </div>
                       <div className={cn("h-full", t.sub !== "definition" && "hidden")}>
@@ -769,9 +899,20 @@ export function Workspace({
                       entity={t.entity}
                     />
                   ) : t.kind === "ai" ? (
-                    <AIAssistant database={namespace} active={isActive && t.id === activeId} />
+                    <AIAssistant
+                      database={namespace}
+                      active={isActive && t.id === activeId}
+                      onOpenInEditor={openSqlWith}
+                    />
                   ) : (
-                    <SqlEditor database={namespace} schema={schema} onMutate={handleMutate} onDestructive={runRawSQL} />
+                    <SqlEditor
+                      database={namespace}
+                      driver={connection.driver}
+                      schema={schema}
+                      onMutate={handleMutate}
+                      onDestructive={confirmSqlStatement}
+                      openRequest={editorRequest ?? undefined}
+                    />
                   )}
                 </div>
               ))}
@@ -873,6 +1014,14 @@ export function Workspace({
         onPlanRequired={onPlanRequired}
       />
 
+      <AISettingsDialog open={aiSettingsOpen} onOpenChange={setAiSettingsOpen} />
+      <DBContextEditor
+        open={aiContextOpen}
+        onOpenChange={setAiContextOpen}
+        database={database}
+      />
+      <AIApprovalDialog />
+
       <TableSwitcher
         open={tableSwitcherOpen}
         onOpenChange={setTableSwitcherOpen}
@@ -919,6 +1068,7 @@ export function Workspace({
               setLicenseOpen(false)
               ;(onLicenseSignOut ?? onClose)()
             }}
+            onLicenseRefresh={onLicenseRefresh}
           />
         </DialogContent>
       </Dialog>
@@ -931,7 +1081,10 @@ export function Workspace({
           setPending(null)
           action?.run()
         }}
-        onClose={() => setPending(null)}
+        onClose={() => {
+          pending?.onCancel?.()
+          setPending(null)
+        }}
       />
     </div>
   )

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ChevronRight, FileText, FolderOpen, Lock, Pencil, Plus, Server, Trash2 } from "lucide-react"
+import { AlertTriangle, ChevronRight, FileText, FolderOpen, Lock, Pencil, Plus, Server, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -26,6 +26,8 @@ import {
 } from "@/components/ui/select"
 import { DriverLogo } from "@/components/DriverLogo"
 import { LicensePanel } from "@/components/LicensePanel"
+import { SupportPaywallBadge } from "@/components/SupportPaywallBadge"
+import { UpdateBadge } from "@/components/UpdateBadge"
 import { cn } from "@/lib/utils"
 import { useMenuEvents } from "@/lib/useMenuEvents"
 import { api } from "@/lib/api"
@@ -83,6 +85,7 @@ interface ConnectionListProps {
   onManageLicense: () => void
   onLicenseSignOut: () => void
   onOpen: (connection: ConnectionMeta) => void
+  onLicenseRefresh?: () => void
 }
 
 export function ConnectionList({
@@ -91,6 +94,7 @@ export function ConnectionList({
   onManageLicense,
   onLicenseSignOut,
   onOpen,
+  onLicenseRefresh,
 }: ConnectionListProps) {
   const [licenseOpen, setLicenseOpen] = useState(false)
   const [connections, setConnections] = useState<ConnectionMeta[]>([])
@@ -101,6 +105,11 @@ export function ConnectionList({
   const [deleting, setDeleting] = useState(false)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [createOpen, setCreateOpen] = useState(false)
+  const [appVersion, setAppVersion] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.getAppVersion().then(setAppVersion).catch(() => {})
+  }, [])
 
   async function refresh() {
     try {
@@ -140,7 +149,7 @@ export function ConnectionList({
     setDeleting(true)
     try {
       await api.deleteConnection(deleteTarget.id)
-      toast.success(`"${deleteTarget.name}" deleted`)
+      toast.success(`"${deleteTarget.name || deleteTarget.id}" deleted`)
       setDeleteTarget(null)
       setSelected((cur) => (cur === deleteTarget.id ? null : cur))
       await refresh()
@@ -181,11 +190,13 @@ export function ConnectionList({
           <span className="font-brand text-base font-semibold">Bigphant</span>
         </div>
         <div className="flex items-center gap-2">
+          <UpdateBadge />
+          <SupportPaywallBadge license={license} />
           {license && (
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5"
+              className="h-7 gap-1.5 text-xs"
               onClick={() => setLicenseOpen(true)}
             >
               License
@@ -201,7 +212,7 @@ export function ConnectionList({
         </div>
       </header>
 
-      <div className="flex flex-1 items-center justify-center p-6">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
         <div className="bg-background w-full max-w-md rounded-xl border shadow-sm">
           <div className="flex items-center justify-between border-b px-4 py-3">
             <div>
@@ -243,7 +254,35 @@ export function ConnectionList({
 
                   {!collapsed.has(folder ?? "") && (
                     <ul>
-                      {items.map((c) => (
+                      {items.map((c) =>
+                        c.decrypt_error ? (
+                          <li key={c.id} className="group relative">
+                            <div
+                              className={cn(
+                                "flex w-full items-center gap-3 px-4 py-2.5 text-left",
+                                folder && "pl-8"
+                              )}
+                            >
+                              <AlertTriangle className="text-destructive size-9 shrink-0 p-1.5" />
+                              <div className="min-w-0 flex-1">
+                                <span className="text-sm font-medium">Connection unreadable</span>
+                                <p className="text-muted-foreground truncate text-xs" title={c.decrypt_error}>
+                                  {c.decrypt_error}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="absolute right-2 top-1/2 -translate-y-1/2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="text-destructive hover:text-destructive size-7"
+                                onClick={(e) => { e.stopPropagation(); setDeleteTarget(c) }}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </div>
+                          </li>
+                        ) : (
                         <li key={c.id} className="group relative">
                           <button
                             onClick={() => setSelected(c.id)}
@@ -324,7 +363,8 @@ export function ConnectionList({
                             </Button>
                           </div>
                         </li>
-                      ))}
+                        )
+                      )}
                     </ul>
                   )}
                 </div>
@@ -342,6 +382,9 @@ export function ConnectionList({
             </Button>
           </div>
         </div>
+        {appVersion && (
+          <span className="text-muted-foreground text-[10px]">Bigphant v{appVersion}</span>
+        )}
       </div>
 
       {editTarget && (
@@ -369,7 +412,7 @@ export function ConnectionList({
           <DialogHeader>
             <DialogTitle>Delete connection?</DialogTitle>
             <DialogDescription>
-              <strong>"{deleteTarget?.name}"</strong> will be permanently removed. This cannot be undone.
+              <strong>"{deleteTarget?.name || deleteTarget?.id}"</strong> will be permanently removed. This cannot be undone.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -396,6 +439,7 @@ export function ConnectionList({
               setLicenseOpen(false)
               onLicenseSignOut()
             }}
+            onLicenseRefresh={onLicenseRefresh}
           />
         </DialogContent>
       </Dialog>

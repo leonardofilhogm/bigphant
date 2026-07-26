@@ -16,7 +16,7 @@ The app calls `c.base + "/v1/licenses/..."` (`internal/license/client.go`). So:
 | Setting | Value |
 | --- | --- |
 | `APIBase` (`internal/license/config.go`) | `https://automate.trato.site/webhook` |
-| Webhook node paths | `v1/bigphant/activate`, `v1/bigphant/validate`, `v1/bigphant/deactivate`, `v1/bigphant/devices`, `v1/bigphant/register` |
+| Webhook node paths | `v1/bigphant/activate`, `v1/bigphant/validate`, `v1/bigphant/revoke`, `v1/bigphant/devices`, `v1/bigphant/register` |
 
 Full URL becomes e.g. `https://automate.trato.site/webhook/v1/bigphant/activate`.
 The client's request paths are set in `internal/license/client.go` (one `c.post(...)` per method).
@@ -95,7 +95,7 @@ For **each** endpoint create: a **Webhook node** → a **Code node**.
 | activate | `v1/bigphant/activate` | signs & returns a JWT |
 | validate | `v1/bigphant/validate` | re-signs & returns a fresh JWT |
 | register | `v1/bigphant/register` | static stub |
-| deactivate | `v1/bigphant/deactivate` | static stub |
+| revoke | `v1/bigphant/revoke` | static stub |
 | devices | `v1/bigphant/devices` | static stub |
 
 Webhook node settings:
@@ -190,7 +190,7 @@ return [{ json: { ok: true, data: { message: 'registered' } } }];
 ```
 
 ```js
-// v1/licenses/deactivate
+// v1/licenses/revoke
 return [{ json: { ok: true, data: null } }];
 ```
 

@@ -23,13 +23,17 @@ const (
 type Client struct {
 	apiKey string
 	http   *http.Client
+	// baseURL is always openRouterBase in production; tests point it at an
+	// httptest server to assert what actually goes over the wire.
+	baseURL string
 }
 
 // NewClient builds a client for the given OpenRouter API key.
 func NewClient(apiKey string) *Client {
 	return &Client{
-		apiKey: apiKey,
-		http:   &http.Client{Timeout: 120 * time.Second},
+		apiKey:  apiKey,
+		http:    &http.Client{Timeout: 120 * time.Second},
+		baseURL: openRouterBase,
 	}
 }
 
@@ -91,7 +95,7 @@ func (c *Client) ChatCompletion(ctx context.Context, model string, messages []Me
 	if err != nil {
 		return Message{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openRouterBase+"/chat/completions", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return Message{}, err
 	}
@@ -129,7 +133,7 @@ type Model struct {
 
 // ListModels fetches the available models from OpenRouter, sorted by id.
 func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, openRouterBase+"/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/models", nil)
 	if err != nil {
 		return nil, err
 	}

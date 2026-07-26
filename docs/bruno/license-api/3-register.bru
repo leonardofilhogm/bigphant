@@ -1,0 +1,40 @@
+meta {
+  name: Register (free key request)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/license/register
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "user2@example.com",
+    "deviceId": "{{deviceId}}"
+  }
+}
+
+docs {
+  Free-key onboarding: user submits email, gets a Free key emailed (or
+  returned in `message` for dev/local testing).
+  Source: `internal/license/client.go` `RequestFreeKey()`.
+  
+  Request fields:
+  - `email` (string, required)
+  - `deviceId` (string, required)
+  
+  Success — HTTP 200: { "data": { "message": "..." } }
+  (the mock returns the issued key inline in `message` for dev convenience —
+  a real backend should just email it and return a generic confirmation.)
+  
+  Failure — e.g. missing/invalid email — any non-2xx with
+  { "error": { "code": "InvalidKey", "message": "..." } }. The mock uses
+  HTTP 400.
+}

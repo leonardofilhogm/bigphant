@@ -9,16 +9,18 @@ import (
 	"runtime"
 	"strings"
 
+	"bigphant/internal/version"
+
 	"github.com/google/uuid"
 )
 
 // DeviceMeta is sent to the license API on activation.
 type DeviceMeta struct {
-	Name             string `json:"name"`
-	Platform         string `json:"platform"`
-	Arch             string `json:"arch"`
-	AppVersion       string `json:"app_version"`
-	FingerprintKind  string `json:"fingerprint_kind"`
+	Name            string `json:"name"`
+	Platform        string `json:"platform"`
+	Arch            string `json:"arch"`
+	AppVersion      string `json:"app_version"`
+	FingerprintKind string `json:"fingerprint_kind"`
 }
 
 // DeviceID returns the hashed device fingerprint (§6.1).
@@ -51,7 +53,7 @@ func fallbackPath(baseDir string) string {
 }
 
 func appVersion() string {
-	return "0.2.0-dev"
+	return version.Version
 }
 
 func loadOrCreateFallback(baseDir string) (string, string, error) {

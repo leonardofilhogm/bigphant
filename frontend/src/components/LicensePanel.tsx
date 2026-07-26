@@ -19,9 +19,14 @@ import type { LicenseDevice, LicenseInfo } from "@/lib/license-types"
 interface LicensePanelProps {
   onChangeLicense?: () => void
   onSignOut: () => void
+  /** Called after a successful "Check now" validate so callers holding a
+   *  separate license snapshot (e.g. the App-level useLicense() hook that
+   *  feeds the top-bar SupportPaywallBadge) can pick up the fresh
+   *  support_paywall_stage / support_ends_at without an app restart. */
+  onLicenseRefresh?: () => void
 }
 
-export function LicensePanel({ onChangeLicense, onSignOut }: LicensePanelProps) {
+export function LicensePanel({ onChangeLicense, onSignOut, onLicenseRefresh }: LicensePanelProps) {
   const [license, setLicense] = useState<LicenseInfo | null>(null)
   const [devices, setDevices] = useState<LicenseDevice[]>([])
   const [checking, setChecking] = useState(false)
@@ -102,6 +107,7 @@ export function LicensePanel({ onChangeLicense, onSignOut }: LicensePanelProps) 
           try {
             await api.forceValidateLicense()
             await load()
+            onLicenseRefresh?.()
             toast.success("License validated")
           } catch (e) {
             toast.error(String(e))

@@ -1,5 +1,5 @@
 import { Check, Eraser, Plus, X } from "lucide-react"
-import { Fragment } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 
 import { ColumnSelect } from "@/components/ColumnSelect"
 import { Button } from "@/components/ui/button"
@@ -52,14 +52,40 @@ interface FilterBarProps {
 }
 
 export function FilterBar({ columns, filters, onChange, onApply, onClear }: FilterBarProps) {
-  function update(i: number, patch: Partial<Filter>) {
-    onChange(filters.map((f, idx) => (idx === i ? { ...f, ...patch } : f)))
+  // The AND/OR toggle for a row only makes sense when both it and the row
+  // right before it are enabled — a disabled filter is dropped on Apply, so
+  // "OR" against a filter that won't run is meaningless.
+  function pairEnabled(list: Filter[], i: number) {
+    return i > 0 && list[i - 1]?.enabled !== false && list[i]?.enabled !== false
   }
+  // Drop any "OR" whose pair is no longer both enabled, so toggling a
+  // checkbox off silently reverts that row back to "AND".
+  function commit(next: Filter[]) {
+    onChange(
+      next.map((f, i) => (f.operator === "OR" && !pairEnabled(next, i) ? { ...f, operator: "AND" } : f))
+    )
+  }
+  function update(i: number, patch: Partial<Filter>) {
+    commit(filters.map((f, idx) => (idx === i ? { ...f, ...patch } : f)))
+  }
+
+  // Focus the value input of a newly added row once it mounts (ref only
+  // exists after the next render, so this can't happen synchronously in add()).
+  const valueRefs = useRef<(HTMLInputElement | null)[]>([])
+  const [focusIndex, setFocusIndex] = useState<number | null>(null)
+  useEffect(() => {
+    if (focusIndex === null) return
+    valueRefs.current[focusIndex]?.focus()
+    setFocusIndex(null)
+  }, [focusIndex])
+
   function add() {
-    onChange([...filters, { column: columns[0]?.name ?? "", comparator: "=", value: "", enabled: true }])
+    const newIndex = filters.length
+    commit([...filters, { column: columns[0]?.name ?? "", comparator: "=", value: "", enabled: true }])
+    setFocusIndex(newIndex)
   }
   function remove(i: number) {
-    onChange(filters.filter((_, idx) => idx !== i))
+    commit(filters.filter((_, idx) => idx !== i))
   }
 
   return (
@@ -78,9 +104,20 @@ export function FilterBar({ columns, filters, onChange, onApply, onClear }: Filt
               className="ml-0.5 shrink-0"
               title={f.enabled !== false ? "Filter enabled" : "Filter disabled"}
             />
-            <span className="text-muted-foreground w-7 shrink-0 text-[10px] font-medium">
-              {i > 0 ? "AND" : ""}
-            </span>
+            {i > 0 && pairEnabled(filters, i) ? (
+              <button
+                type="button"
+                onClick={() => update(i, { operator: f.operator === "OR" ? "AND" : "OR" })}
+                className="text-muted-foreground hover:text-foreground w-7 shrink-0 text-left text-[10px] font-medium underline decoration-dotted underline-offset-2"
+                title="Click to switch between AND / OR"
+              >
+                {f.operator === "OR" ? "OR" : "AND"}
+              </button>
+            ) : (
+              <span className="text-muted-foreground w-7 shrink-0 text-[10px] font-medium">
+                {i > 0 ? "AND" : ""}
+              </span>
+            )}
             <ColumnSelect
               columns={columns}
               value={f.column}
@@ -105,11 +142,25 @@ export function FilterBar({ columns, filters, onChange, onApply, onClear }: Filt
               </SelectContent>
             </Select>
             <Input
+              ref={(el) => {
+                valueRefs.current[i] = el
+              }}
               value={f.value}
               disabled={valueless(f.comparator)}
               onChange={(e) => update(i, { value: e.target.value })}
-              onKeyDown={(e) => e.key === "Enter" && onApply()}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return
+                if (e.metaKey || e.ctrlKey) {
+                  onApply()
+                  return
+                }
+                if (i === filters.length - 1) {
+                  e.preventDefault()
+                  add()
+                }
+              }}
               placeholder={valuePlaceholder(f.comparator)}
+              title="Enter: add filter (on last row) — ⌘/Ctrl+Enter: apply"
               className={cn(
                 "h-8 min-w-0 flex-1 text-xs",
                 listComparator(f.comparator) && "font-mono"
@@ -123,6 +174,16 @@ export function FilterBar({ columns, filters, onChange, onApply, onClear }: Filt
               title="Remove filter"
             >
               <X className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground size-7 shrink-0"
+              onClick={onApply}
+              disabled={filters.length === 0}
+              title="Apply filters (⌘/Ctrl+Enter)"
+            >
+              <Check className="size-3.5" />
             </Button>
           </div>
         ))}

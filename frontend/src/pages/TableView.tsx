@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -20,6 +21,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
@@ -31,6 +34,7 @@ import {
 } from "@/components/ui/select"
 import { DataGrid } from "@/components/DataGrid"
 import { FilterBar } from "@/components/FilterBar"
+import { FilterSqlBar } from "@/components/FilterSqlBar"
 import { ColumnPicker } from "@/components/ColumnPicker"
 import { SubTabs } from "@/components/SubTabs"
 import { VerticalRowPanel } from "@/components/VerticalRowPanel"
@@ -81,6 +85,13 @@ interface TableViewProps {
   sub?: string
   subOptions?: readonly string[]
   onSubChange?: (sub: string) => void
+  /** Row panel's persisted Form/JSON preference (settings.json row_panel_view). */
+  rowPanelView?: "form" | "json"
+  onRowPanelViewChange?: (mode: "form" | "json") => void
+  /** Filter bar's persisted Grid/Plain SQL choice for this table (settings.json
+   * filter_mode_by_table), resolved by the caller. Defaults to "grid". */
+  filterMode?: "grid" | "sql"
+  onFilterModeChange?: (mode: "grid" | "sql") => void
 }
 
 export function TableView({
@@ -100,6 +111,10 @@ export function TableView({
   sub,
   subOptions,
   onSubChange,
+  rowPanelView,
+  onRowPanelViewChange,
+  filterMode = "grid",
+  onFilterModeChange,
 }: TableViewProps) {
   const [result, setResult] = useState<ResultSet | null>(null)
   const [rows, setRows] = useState<unknown[][]>([])
@@ -111,6 +126,10 @@ export function TableView({
   const [filters, setFilters] = useState<Filter[]>([])
   const [appliedFilters, setAppliedFilters] = useState<Filter[]>([])
   const [showFilters, setShowFilters] = useState(false)
+  // filterMode itself is a controlled prop (persisted per table by the
+  // caller); only the draft/applied WHERE text stays local here.
+  const [sqlWhere, setSqlWhere] = useState("")
+  const [appliedSqlWhere, setAppliedSqlWhere] = useState("")
 
   const [visible, setVisible] = useState<Set<string>>(new Set())
   const [primaryKey, setPrimaryKey] = useState<string[]>([])
@@ -148,10 +167,26 @@ export function TableView({
   // row so the user lands on an editable line instead of a "No filters." prompt.
   function toggleFilters() {
     const opening = !showFilters
-    if (opening && filters.length === 0 && columns.length > 0) {
+    if (opening && filterMode === "grid" && filters.length === 0 && columns.length > 0) {
       setFilters([{ column: columns[0].name, comparator: "=", value: "", enabled: true }])
     }
     setShowFilters(opening)
+  }
+
+  // Picking a mode from the Filter dropdown also opens the panel — selecting
+  // a mode implies wanting to use it right away.
+  function selectFilterMode(mode: "grid" | "sql") {
+    onFilterModeChange?.(mode)
+    if (mode === "grid" && filters.length === 0 && columns.length > 0) {
+      setFilters([{ column: columns[0].name, comparator: "=", value: "", enabled: true }])
+    }
+    setShowFilters(true)
+  }
+
+  // ⌘⇧F: cycle Grid ↔ Plain SQL (the only two usable modes — AI Search is a
+  // coming-soon placeholder, so it's not part of the toggle).
+  function toggleFilterMode() {
+    selectFilterMode(filterMode === "sql" ? "grid" : "sql")
   }
 
   function pkOf(row: unknown[]): Record<string, unknown> {
@@ -208,7 +243,8 @@ export function TableView({
       .fetchRows({
         database,
         table,
-        filters: appliedFilters,
+        filters: filterMode === "grid" ? appliedFilters : [],
+        raw_where: filterMode === "sql" ? appliedSqlWhere : "",
         limit: pageSize,
         offset,
         order_by: sort?.column ?? "",
@@ -239,7 +275,19 @@ export function TableView({
     return () => {
       cancelled = true
     }
-  }, [database, table, offset, pageSize, appliedFilters, reloadKey, dataVersion, sort, primaryKey])
+  }, [
+    database,
+    table,
+    offset,
+    pageSize,
+    filterMode,
+    appliedFilters,
+    appliedSqlWhere,
+    reloadKey,
+    dataVersion,
+    sort,
+    primaryKey,
+  ])
 
   function onSort(colName: string) {
     setOffset(0)
@@ -482,21 +530,26 @@ export function TableView({
   }
 
   // ⌘R refresh and ⌘F filters now come from the native View menu (see menu.go);
-  // handled below via useMenuEvents, scoped to the visible tab. ⌘D duplicate and
-  // ⌘S save / ⌘Z discard stay as JS shortcuts — they're context-sensitive (only
-  // while rows are staged; ⌘Z stays out of text inputs so cell-edit undo works).
+  // handled below via useMenuEvents, scoped to the visible tab. ⌘D duplicate,
+  // ⌘S save / ⌘Z discard, and ⌘⇧F filter-mode toggle stay as JS shortcuts —
+  // ⌘⇧F applies to read-only views too (filtering isn't a write), the others
+  // are context-sensitive (only while rows are staged; ⌘Z stays out of text
+  // inputs so cell-edit undo works).
   useShortcuts(
-    readOnly
-      ? []
-      : [
-          { key: "d", meta: true, handler: duplicateSelected },
-          ...(pendingRows.length > 0
-            ? [
-                { key: "s", meta: true, handler: savePending },
-                { key: "z", meta: true, allowInInput: false, handler: discardPending },
-              ]
-            : []),
-        ],
+    [
+      { key: "f", meta: true, shift: true, handler: toggleFilterMode },
+      ...(readOnly
+        ? []
+        : [
+            { key: "d", meta: true, handler: duplicateSelected },
+            ...(pendingRows.length > 0
+              ? [
+                  { key: "s", meta: true, handler: savePending },
+                  { key: "z", meta: true, allowInInput: false, handler: discardPending },
+                ]
+              : []),
+          ]),
+    ],
     active
   )
 
@@ -540,6 +593,9 @@ export function TableView({
     }
   }, [loading, dirtyInsertedIndices])
 
+  const filterBadgeCount =
+    filterMode === "grid" ? appliedFilters.length : appliedSqlWhere.trim() !== "" ? 1 : 0
+
   const from = rows.length === 0 ? 0 : offset + 1
   const to = offset + rows.length
   const hasNext = rows.length === pageSize
@@ -553,7 +609,7 @@ export function TableView({
 
   return (
     <div className="flex h-full flex-col">
-      {showFilters && (
+      {showFilters && filterMode === "grid" && (
         <FilterBar
           columns={columns}
           filters={filters}
@@ -574,6 +630,22 @@ export function TableView({
             setFilters([])
             setOffset(0)
             setAppliedFilters([])
+          }}
+        />
+      )}
+
+      {showFilters && filterMode === "sql" && (
+        <FilterSqlBar
+          value={sqlWhere}
+          onChange={setSqlWhere}
+          onApply={() => {
+            setOffset(0)
+            setAppliedSqlWhere(sqlWhere.trim())
+          }}
+          onClear={() => {
+            setSqlWhere("")
+            setOffset(0)
+            setAppliedSqlWhere("")
           }}
         />
       )}
@@ -657,20 +729,48 @@ export function TableView({
             <Separator orientation="vertical" className="mx-1 h-5" />
           </>
         )}
-        <Button
-          variant={showFilters ? "secondary" : "ghost"}
-          size="sm"
-          className="h-7 gap-1 text-xs"
-          onClick={toggleFilters}
-          title="Toggle filters (⌘F)"
-        >
-          <FilterIcon className="size-3.5" /> Filter
-          {appliedFilters.length > 0 && (
-            <span className="bg-primary text-primary-foreground ml-0.5 rounded-full px-1.5 text-[10px]">
-              {appliedFilters.length}
-            </span>
-          )}
-        </Button>
+        <div className="flex items-center">
+          <Button
+            variant={showFilters ? "secondary" : "ghost"}
+            size="sm"
+            className="h-7 gap-1 rounded-r-none text-xs"
+            onClick={toggleFilters}
+            title="Toggle filters (⌘F)"
+          >
+            <FilterIcon className="size-3.5" />
+            {filterMode === "sql" ? "Filter (SQL)" : "Filter"}
+            {filterBadgeCount > 0 && (
+              <span className="bg-primary text-primary-foreground ml-0.5 rounded-full px-1.5 text-[10px]">
+                {filterBadgeCount}
+              </span>
+            )}
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant={showFilters ? "secondary" : "ghost"}
+                size="sm"
+                className="h-7 rounded-l-none border-l px-1"
+                title="Filter mode (⌘⇧F to toggle)"
+              >
+                <ChevronDown className="size-3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuRadioGroup
+                value={filterMode}
+                onValueChange={(v) => selectFilterMode(v as "grid" | "sql")}
+              >
+                <DropdownMenuRadioItem value="grid">Grid</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="sql">Plain SQL</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuItem disabled className="text-muted-foreground">
+                Natural AI Search
+                <span className="ml-auto text-[10px]">Coming soon</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         {!readOnly && (
           <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={addRow}>
             <Plus className="size-3.5" /> Add row
@@ -800,18 +900,19 @@ export function TableView({
         </div>
       </div>
 
-      {!readOnly && (
-        <VerticalRowPanel
-          open={panelOpen}
-          onOpenChange={handlePanelOpenChange}
-          columns={columns}
-          primaryKey={primaryKey}
-          row={panelRow}
-          isNew={addingRow}
-          onSave={savePanel}
-          dirtyColumns={!addingRow && activeRow !== null ? dirtyUpdatedCellMap.get(activeRow) : undefined}
-        />
-      )}
+      <VerticalRowPanel
+        open={panelOpen}
+        onOpenChange={handlePanelOpenChange}
+        columns={columns}
+        primaryKey={primaryKey}
+        row={panelRow}
+        isNew={addingRow}
+        onSave={savePanel}
+        dirtyColumns={!addingRow && activeRow !== null ? dirtyUpdatedCellMap.get(activeRow) : undefined}
+        readOnly={readOnly}
+        mode={rowPanelView}
+        onModeChange={onRowPanelViewChange}
+      />
     </div>
   )
 }

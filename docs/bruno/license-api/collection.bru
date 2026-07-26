@@ -1,0 +1,65 @@
+docs {
+  # Bigphant License API
+
+  Mirrors the wire contract the Go client already expects
+  (`internal/license/client.go`, `internal/update/checker.go`). Use this
+  collection as the executable spec while building the real backend —
+  every request/body shape here is taken straight from that code, not from
+  the older prose specs.
+
+  ## Envelope
+
+  Success/failure is carried by the **HTTP status code**, not a body field —
+  there is no `ok` flag (per `internal/license/client.go`'s `apiEnvelope`):
+
+  ```jsonc
+  // success — any 2xx
+  { "data": { /* endpoint-specific */ } }
+  // failure — any non-2xx
+  { "error": { "code": "InvalidKey", "message": "human text" } }
+  ```
+
+  The client only special-cases two status codes (`client.go` `post()`):
+  - HTTP >= 500 -> always mapped to `error.code = "ServerError"` regardless
+    of body (app enters offline grace).
+  - HTTP 409 with `error.code == "DeviceLimitReached"` -> app reads
+    `data.devices` (present alongside `error` in the same response) and
+    shows the "release a seat" picker.
+  Everything else just reads `error.code`/`error.message` from the body —
+  the exact 4xx number doesn't change client behavior, but use conventional
+  codes anyway (404 InvalidKey, 403 Revoked, 402 Expired, 400 bad input).
+  `tools/mock-license-api/main.go` (`writeJSON`/`writeError`) is the
+  reference implementation.
+
+  ## Known contract drift — read before building against production
+
+  `docs/specs/license-api-production.md` and `docs/specs/n8n-license-api.md`
+  document paths under `/v1/bigphant/*` (e.g. `POST {base}/v1/bigphant/activate`)
+  and snake_case bodies (`key`, `device_id`, plus a `device_meta` object).
+
+  The Go client, as of this working tree, does **not** match that anymore:
+  - Paths are `/license/activate`, `/license/validate`, `/license/deactivate`,
+    `/license/devices`, `/license/register`, `/license/latest-version` — no
+    `/v1/bigphant` prefix. This matches `tools/mock-license-api/main.go`
+    exactly (same paths).
+  - `activate` and `register` now send **camelCase** bodies (`licenseKey`,
+    `deviceId`) instead of the documented `key`/`device_id`.
+  - `activate` no longer sends `device_meta` at all (commented out in
+    `client.go` — "not implemented on the API yet").
+  - `validate`, `deactivate`, `devices` still use the old snake_case shape
+    (`device_id`, `key`, `target_device_id`).
+
+  This collection follows the **current code**, since that's the real
+  contract any backend must satisfy. If you're standing up production
+  against the older n8n doc's `/v1/bigphant/*` paths instead, either update
+  `internal/license/client.go` to match, or re-point the n8n webhooks/paths
+  and request bodies to what's below. Don't build to both docs at once —
+  pick one and reconcile client.go with it first.
+
+  ## Environments
+
+  - **Local Mock** — `http://127.0.0.1:8787`, matches
+    `go run ./tools/mock-license-api` (dev keys: `BP-FREE-DEV00-DEV01-DEV02-DEV03`,
+    `BP-PRO-DEV00-DEV01-DEV02-DEV03`).
+  - **Production** — placeholder `baseUrl`, point at whatever you stand up.
+}

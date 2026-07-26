@@ -1,0 +1,57 @@
+meta {
+  name: Activate
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/license/activate
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "licenseKey": "{{licenseKeyPro}}",
+    "deviceId": "{{deviceId}}"
+  }
+}
+
+vars:post-response {
+  token: res.body.data.token
+}
+
+docs {
+  Binds a device to a license and issues a signed EdDSA JWT.
+  Source: `internal/license/client.go` `Activate()`.
+
+  Request fields (camelCase — see collection docs re: drift from the
+  older `/v1/bigphant/*` spec, which used `key`/`device_id`/`device_meta`):
+  - `licenseKey` (string, required)
+  - `deviceId` (string, required) — stable 64-hex per-device fingerprint
+    in the real app; any string works against the mock.
+
+  Note: the client does NOT currently send `device_meta` (name/platform/
+  arch/app_version/fingerprint_kind) even though `tools/mock-license-api`
+  and the production spec both accept/expect it — it's commented out in
+  `client.go` pending a backend that implements it.
+
+  Success — HTTP 200:
+  { "data": { "token": "<jwt>", "devices"?: [...] } }
+
+  Failure modes the client understands (status code is what the client
+  branches on — see `internal/license/client.go` `post()`):
+  - HTTP 404, `error.code = "InvalidKey"` — unknown license key.
+  - HTTP 409, `error.code = "DeviceLimitReached"` — `data.devices` is the
+    active-seat list so the UI can offer "release a seat". This status code
+    is required — it's the one non-2xx/non-5xx code the client special-cases.
+  - HTTP >= 500 — always mapped to `error.code = "ServerError"` regardless
+    of body.
+
+  Re-activating an already-active device must be idempotent (return a
+  fresh token, no new seat consumed).
+}

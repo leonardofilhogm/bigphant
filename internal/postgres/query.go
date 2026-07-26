@@ -46,6 +46,9 @@ func scanResult(rows *sql.Rows, rs *dbtypes.ResultSet) error {
 	for i, ct := range colTypes {
 		rs.Columns[i] = dbtypes.Column{Name: ct.Name(), Type: ct.DatabaseTypeName()}
 	}
+	// Non-nil so an empty result marshals to [] rather than null — the grid
+	// reads .length off this directly.
+	rs.Rows = [][]any{}
 
 	for rows.Next() {
 		vals := make([]any, len(colTypes))

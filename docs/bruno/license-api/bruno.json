@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "Bigphant License API",
+  "type": "collection",
+  "ignore": ["node_modules", ".git"]
+}

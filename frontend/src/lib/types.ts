@@ -33,6 +33,11 @@ export interface ConnectionMeta {
   // AI Assistant status (non-secret).
   ai_enabled: boolean
   ai_mode: string // "db_user" | "app_layer" | ""
+  // Set instead of every other field when the connection file exists but
+  // can't be decrypted (deleted/changed keychain key, file copied from
+  // another machine). The connection still appears in the list — see
+  // docs/specs/keychain-master-key.md §7 — rather than silently vanishing.
+  decrypt_error?: string
 }
 
 export type TransactionMode = "auto_commit" | "explicit_commit"
@@ -174,6 +179,12 @@ export interface AlterPreview {
   destructive: boolean
 }
 
+// Postgres-only TRUNCATE modifiers (S1); ignored by other dialects.
+export interface TruncateOptions {
+  restart_identity: boolean
+  cascade: boolean
+}
+
 export interface Column {
   name: string
   type: string
@@ -210,6 +221,10 @@ export interface Filter {
   // UI-only: when false the filter row is kept but excluded on Apply. Stripped
   // by the generated Filter model before reaching the Go backend.
   enabled?: boolean
+  // Boolean operator joining this filter to the previous one ("AND" by
+  // default). Ignored for the first filter. Sent to the Go backend, which
+  // uses it to join the corresponding WHERE clause.
+  operator?: "AND" | "OR"
 }
 
 // Translate UI-only comparators into the SQL comparators the backend accepts.
@@ -242,6 +257,9 @@ export interface FetchRowsRequest {
   database: string
   table: string
   filters: Filter[]
+  // Raw WHERE-clause expression from the filter bar's "Plain SQL" mode. When
+  // set, the Go backend uses it verbatim (parenthesized) instead of `filters`.
+  raw_where?: string
   limit: number
   offset: number
   order_by: string
@@ -254,6 +272,31 @@ export interface AppSettings {
   default_transaction_mode: string
   theme: string
   onboarding_completed: boolean
+  // Row panel's Form/JSON toggle preference; "" falls back to "form".
+  row_panel_view: string
+  // Version the user chose to skip in the update-check pill; "" means none.
+  skipped_update_version: string
+  // AI privacy controls. "" resolves to "execute_blind" on the Go side; prefer
+  // api.getAIPolicy()/setAIPolicy() over touching these directly.
+  ai_data_policy: string
+  ai_auto_approve: boolean
+  // Table-view filter bar's Grid/Plain SQL choice, keyed by
+  // "<connectionID>:<database>:<table>". Missing key falls back to "grid".
+  filter_mode_by_table?: Record<string, string>
+}
+
+// Client-side mirror of settings.Defaults() in internal/settings/store.go, used
+// as the pre-load fallback. Kept in one place so adding a setting does not mean
+// hunting down every literal that spells the defaults out.
+export const defaultAppSettings: AppSettings = {
+  allow_destructive_without_where: false,
+  default_transaction_mode: "auto_commit",
+  theme: "system",
+  onboarding_completed: false,
+  row_panel_view: "form",
+  skipped_update_version: "",
+  ai_data_policy: "execute_blind",
+  ai_auto_approve: false,
 }
 
 export interface ExecOptions {
@@ -399,4 +442,32 @@ export interface AIToolEvent {
   sql: string
   row_count: number
   error?: string
+}
+
+// How much of a query result is allowed to leave the machine
+// (docs/specs/ai-privacy-controls.md).
+export type AIDataPolicy = "propose" | "execute_blind" | "full"
+
+export interface AIPolicySettings {
+  data_policy: AIDataPolicy
+  require_approval: boolean
+}
+
+// Emitted as "ai:approve-request" when the model wants to run a statement and
+// the approval gate is on. The turn is blocked until approveAISQL answers.
+export interface AIApprovalRequest {
+  id: string
+  sql: string
+  data_policy: AIDataPolicy
+  database: string
+}
+
+export type AIApprovalDecision = "approve" | "approve_all" | "deny"
+
+// Emitted as "ai:result" with the full local result set. Under execute_blind
+// this is the only place the rows appear — the model receives shape only.
+export interface AIResultEvent {
+  sql: string
+  columns: string[]
+  rows: unknown[][]
 }

@@ -18,6 +18,10 @@ export function AlterTable(arg1:sqlbuilder.AlterTableRequest,arg2:boolean):Promi
 
 export function ApplyGrants(arg1:dbtypes.GrantRequest):Promise<void>;
 
+export function ApproveAISQL(arg1:string,arg2:string):Promise<void>;
+
+export function CheckForUpdates():Promise<main.UpdateInfo>;
+
 export function CommitTransaction():Promise<void>;
 
 export function ConfirmQuitClose():Promise<void>;
@@ -38,7 +42,15 @@ export function DeleteRows(arg1:string,arg2:string,arg3:Array<Record<string, any
 
 export function DescribeTable(arg1:string,arg2:string):Promise<dbtypes.TableStructure>;
 
+export function DropDatabase(arg1:string,arg2:boolean):Promise<dbtypes.RawResult>;
+
+export function DropTable(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<dbtypes.RawResult>;
+
 export function DropUser(arg1:string,arg2:string):Promise<void>;
+
+export function DuplicateTable(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<dbtypes.RawResult>;
+
+export function EmptyTable(arg1:string,arg2:string,arg3:boolean):Promise<dbtypes.RawResult>;
 
 export function EnableAIAssistant(arg1:string):Promise<main.AIEnableResult>;
 
@@ -56,6 +68,10 @@ export function GenerateDBContext(arg1:string):Promise<string>;
 
 export function GetAIConfig():Promise<main.AIConfig>;
 
+export function GetAIPolicy():Promise<main.AIPolicySettings>;
+
+export function GetAppVersion():Promise<string>;
+
 export function GetCheckoutURL():Promise<string>;
 
 export function GetDBContext(arg1:string):Promise<string>;
@@ -63,6 +79,8 @@ export function GetDBContext(arg1:string):Promise<string>;
 export function GetLicense():Promise<license.Info>;
 
 export function GetSettings():Promise<settings.AppSettings>;
+
+export function GetUpdateStatus():Promise<main.UpdateInfo>;
 
 export function InsertRow(arg1:string,arg2:string,arg3:Record<string, any>):Promise<number>;
 
@@ -100,7 +118,17 @@ export function PickSQLiteFile():Promise<string>;
 
 export function PreviewAlterTable(arg1:sqlbuilder.AlterTableRequest):Promise<main.AlterPreview>;
 
+export function PreviewDropDatabase(arg1:string):Promise<string>;
+
+export function PreviewDropTable(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+
+export function PreviewEmptyTable(arg1:string,arg2:string):Promise<Array<string>>;
+
+export function PreviewTruncateTable(arg1:string,arg2:string,arg3:sqlbuilder.TruncateOptions):Promise<string>;
+
 export function RemoveLicense():Promise<void>;
+
+export function RenameTable(arg1:string,arg2:string,arg3:string):Promise<dbtypes.RawResult>;
 
 export function RequestFreeLicense(arg1:string):Promise<void>;
 
@@ -120,6 +148,8 @@ export function ServerVersion():Promise<string>;
 
 export function SetAIConfig(arg1:string,arg2:string):Promise<void>;
 
+export function SetAIPolicy(arg1:string,arg2:boolean):Promise<void>;
+
 export function SetActiveDatabase(arg1:string):Promise<void>;
 
 export function SetConnectionEditMode(arg1:string,arg2:string):Promise<connections.ConnectionMeta>;
@@ -128,7 +158,13 @@ export function SetTheme(arg1:string):Promise<void>;
 
 export function ShouldInterceptClose():Promise<boolean>;
 
+export function SkipUpdateVersion(arg1:string):Promise<void>;
+
+export function TableDDL(arg1:string,arg2:string):Promise<string>;
+
 export function TestConnection(arg1:connections.ConnectionInput):Promise<main.TestResult>;
+
+export function TruncateTable(arg1:string,arg2:string,arg3:sqlbuilder.TruncateOptions,arg4:boolean):Promise<dbtypes.RawResult>;
 
 export function UpdateConnection(arg1:string,arg2:connections.ConnectionInput):Promise<connections.ConnectionMeta>;
 

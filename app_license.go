@@ -138,9 +138,11 @@ func (a *App) ForceValidateLicense() (LicenseInfo, error) {
 	return info, nil
 }
 
-// ConfirmQuitClose clears the close-intercept flag so Quit can proceed.
+// ConfirmQuitClose marks the close-upsell as confirmed so the next
+// OnBeforeClose check (triggered by the frontend's follow-up Quit() call)
+// lets the window actually close instead of re-showing the upsell.
 func (a *App) ConfirmQuitClose() {
-	license.SetPendingCloseUpsell(false)
+	license.SetPendingCloseUpsell(true)
 }
 
 // ShouldInterceptClose reports whether the close handler should show the upsell.

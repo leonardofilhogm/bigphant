@@ -32,6 +32,10 @@ RUN go install github.com/wailsapp/wails/v2/cmd/wails@latest && \
 WORKDIR /src
 COPY . .
 
+# Baked into the binary so GetAppVersion()/device_meta.app_version match the
+# packaged .deb version (docs/specs/update-check.md §4.1).
+ARG VERSION=0.5.0
+
 # Build the Linux binary into build/bin/bigphant.
 # The .deb is packaged separately (bind-mounted /out) by build-deb.sh.
-RUN wails build -platform linux/amd64
+RUN wails build -platform linux/amd64 -ldflags "-X bigphant/internal/version.Version=${VERSION}"

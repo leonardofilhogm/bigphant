@@ -1,0 +1,52 @@
+meta {
+  name: Validate
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/license/validate
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "token": "{{token}}",
+    "device_id": "{{deviceId}}"
+  }
+}
+
+vars:post-response {
+  token: res.body.data.token
+}
+
+docs {
+  Periodic re-check — app calls on launch and ~daily.
+  Source: `internal/license/client.go` `Validate()`.
+
+  Request fields (still snake_case, unlike Activate/Register):
+  - `token` (string, required) — the last issued JWT.
+  - `device_id` (string, required)
+
+  This is the authority, not the cached token: a real backend must re-read
+  live license/seat status on every call rather than blindly re-signing the
+  incoming token's claims (see `docs/specs/license-api-production.md` §3.2
+  for the full state machine — revoked/expired/seat-released semantics
+  still apply even though the paths/body casing here have moved on).
+
+  Success — HTTP 200: { "data": { "token": "<fresh jwt>" } }
+
+  Failure the client understands (status code drives client.go's `post()`;
+  the specific code below is then read from `error.code` and switched on in
+  `internal/license/service.go`):
+  - HTTP 403, `error.code = "Revoked"` — wipes local license, hard lock.
+  - HTTP 402, `error.code = "Expired"` — state -> `read_only`, upsell to
+    renew.
+  - HTTP >= 500 — always mapped to `error.code = "ServerError"` (offline
+    grace, not a hard lock).
+}

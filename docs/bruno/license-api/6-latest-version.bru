@@ -1,0 +1,51 @@
+meta {
+  name: Latest Version (update check)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/license/latest-version
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "platform": "darwin",
+    "arch": "arm64",
+    "app_version": "0.5.0"
+  }
+}
+
+docs {
+  Unauthenticated — no license key required, so even unactivated/Free
+  users learn about updates.
+  Source: `internal/update/checker.go`, spec: `docs/specs/update-check.md` §3.
+
+  Request fields:
+  - `platform` (string) — runtime.GOOS: darwin | windows | linux
+  - `arch` (string) — runtime.GOARCH: arm64 | amd64
+  - `app_version` (string) — caller's current version
+
+  Success — HTTP 200:
+  {
+    "data": {
+      "version": "0.6.0",
+      "url": "https://bigphant.app/download",
+      "notes": "- New maintenance menu\n- Bug fixes",
+      "published_at": 1751400000
+    }
+  }
+
+  The client does the semver comparison; the server just reports latest.
+  No error.code is required — HTTP >= 500 or a network failure is silently
+  treated as "no update info" (never surfaced to the user).
+
+  The dev mock (`tools/mock-license-api`) serves this; override via
+  `LATEST_VERSION` / `LATEST_URL` / `LATEST_NOTES` env vars for QA.
+}

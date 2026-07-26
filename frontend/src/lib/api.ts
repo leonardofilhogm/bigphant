@@ -53,6 +53,9 @@ import {
   EnableAIAssistant,
   AIAssistantStatus,
   AIChat,
+  GetAIPolicy,
+  SetAIPolicy,
+  ApproveAISQL,
   ServerCapabilities,
   ListUsers,
   CreateUser,
@@ -65,6 +68,21 @@ import {
   KillProcess,
   ListLocks,
   RunMaintenance,
+  TableDDL,
+  PreviewTruncateTable,
+  TruncateTable,
+  PreviewEmptyTable,
+  EmptyTable,
+  RenameTable,
+  DuplicateTable,
+  PreviewDropTable,
+  DropTable,
+  PreviewDropDatabase,
+  DropDatabase,
+  GetUpdateStatus,
+  CheckForUpdates,
+  SkipUpdateVersion,
+  GetAppVersion,
 } from "../../wailsjs/go/main/App"
 import { main, dbtypes } from "../../wailsjs/go/models"
 import { sqlbuilder } from "../../wailsjs/go/models"
@@ -81,12 +99,16 @@ import type {
   ResultSet,
   TableStructure,
   TableSummary,
+  TruncateOptions,
   AIConfig,
   AIModel,
   AIStatus,
   AIEnableResult,
   AIChatRequest,
   AIChatResponse,
+  AIPolicySettings,
+  AIDataPolicy,
+  AIApprovalDecision,
   ServerCapabilities as ServerCapabilitiesType,
   ServerUser,
   Grant,
@@ -98,10 +120,23 @@ import type {
   LockInfo,
 } from "@/lib/types"
 import type { LicenseDevice, LicenseInfo } from "@/lib/license-types"
+import type { UpdateInfo } from "@/lib/update-types"
 
 interface TestResult {
   ok: boolean
   message: string
+}
+
+// Go marshals empty slices as `null`, so a result set with zero rows arrives as
+// `rows: null`. Every consumer treats these as arrays — normalize once here so
+// an empty result never reaches the grid as null.
+function normalizeResultSet(rs: ResultSet): ResultSet {
+  return { ...rs, columns: rs?.columns ?? [], rows: rs?.rows ?? [] }
+}
+
+function normalizeRawResult(raw: RawResult): RawResult {
+  if (!raw?.result_set) return raw
+  return { ...raw, result_set: normalizeResultSet(raw.result_set) }
 }
 
 export const api = {
@@ -132,7 +167,7 @@ export const api = {
   schemaColumns: (database: string): Promise<Record<string, string[]>> =>
     SchemaColumns(database),
   fetchRows: (req: FetchRowsRequest): Promise<ResultSet> =>
-    FetchRows(sqlbuilder.FetchRowsRequest.createFrom(req)),
+    FetchRows(sqlbuilder.FetchRowsRequest.createFrom(req)).then(normalizeResultSet),
 
   insertRow: (database: string, table: string, values: Record<string, unknown>): Promise<number> =>
     InsertRow(database, table, values),
@@ -148,7 +183,7 @@ export const api = {
     pks: Record<string, unknown>[]
   ): Promise<number> => DeleteRows(database, table, pks),
   executeRaw: (query: string, options: ExecOptions): Promise<RawResult> =>
-    ExecuteRaw(query, options),
+    ExecuteRaw(query, options).then(normalizeRawResult),
 
   commitTransaction: (): Promise<void> => CommitTransaction(),
   rollbackTransaction: (): Promise<void> => RollbackTransaction(),
@@ -195,6 +230,19 @@ export const api = {
   aiChat: (req: AIChatRequest): Promise<AIChatResponse> =>
     AIChat(main.AIChatRequest.createFrom(req)),
 
+  // --- AI privacy controls ---
+  getAIPolicy: (): Promise<AIPolicySettings> => GetAIPolicy() as Promise<AIPolicySettings>,
+  setAIPolicy: (dataPolicy: AIDataPolicy, requireApproval: boolean): Promise<void> =>
+    SetAIPolicy(dataPolicy, requireApproval),
+  approveAISQL: (id: string, decision: AIApprovalDecision): Promise<void> =>
+    ApproveAISQL(id, decision),
+
+  // --- Update check ---
+  getUpdateStatus: (): Promise<UpdateInfo> => GetUpdateStatus() as Promise<UpdateInfo>,
+  checkForUpdates: (): Promise<UpdateInfo> => CheckForUpdates() as Promise<UpdateInfo>,
+  skipUpdateVersion: (version: string): Promise<void> => SkipUpdateVersion(version),
+  getAppVersion: (): Promise<string> => GetAppVersion(),
+
   // --- Maintenance ---
   serverCapabilities: (): Promise<ServerCapabilitiesType> => ServerCapabilities(),
   listUsers: (): Promise<ServerUser[]> => ListUsers(),
@@ -210,5 +258,41 @@ export const api = {
   listActivity: (): Promise<ServerProcess[]> => ListActivity(),
   killProcess: (id: string): Promise<void> => KillProcess(id),
   listLocks: (): Promise<LockInfo[]> => ListLocks(),
-  runMaintenance: (op: string, target: string): Promise<RawResult> => RunMaintenance(op, target),
+  runMaintenance: (op: string, target: string): Promise<RawResult> =>
+    RunMaintenance(op, target).then(normalizeRawResult),
+
+  // --- Table & database context actions ---
+  tableDDL: (database: string, table: string): Promise<string> => TableDDL(database, table),
+  previewTruncateTable: (database: string, table: string, opts: TruncateOptions): Promise<string> =>
+    PreviewTruncateTable(database, table, sqlbuilder.TruncateOptions.createFrom(opts)),
+  truncateTable: (
+    database: string,
+    table: string,
+    opts: TruncateOptions,
+    confirmed: boolean
+  ): Promise<RawResult> =>
+    TruncateTable(database, table, sqlbuilder.TruncateOptions.createFrom(opts), confirmed),
+  previewEmptyTable: (database: string, table: string): Promise<string[]> =>
+    PreviewEmptyTable(database, table),
+  emptyTable: (database: string, table: string, confirmed: boolean): Promise<RawResult> =>
+    EmptyTable(database, table, confirmed),
+  renameTable: (database: string, table: string, newName: string): Promise<RawResult> =>
+    RenameTable(database, table, newName),
+  duplicateTable: (
+    database: string,
+    table: string,
+    newName: string,
+    withData: boolean
+  ): Promise<RawResult> => DuplicateTable(database, table, newName, withData),
+  previewDropTable: (database: string, table: string, cascade: boolean): Promise<string> =>
+    PreviewDropTable(database, table, cascade),
+  dropTable: (
+    database: string,
+    table: string,
+    cascade: boolean,
+    confirmed: boolean
+  ): Promise<RawResult> => DropTable(database, table, cascade, confirmed),
+  previewDropDatabase: (name: string): Promise<string> => PreviewDropDatabase(name),
+  dropDatabase: (name: string, confirmed: boolean): Promise<RawResult> =>
+    DropDatabase(name, confirmed),
 }

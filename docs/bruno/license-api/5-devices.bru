@@ -1,0 +1,38 @@
+meta {
+  name: List Devices
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/license/devices
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "key": "{{licenseKeyPro}}"
+  }
+}
+
+docs {
+  Lists active devices/seats for a license (app device manager + a portal,
+  per the production spec).
+  Source: `internal/license/client.go` `ListDevices()`.
+
+  Request fields:
+  - `key` (string, required)
+
+  Success — HTTP 200. `data` is a **bare array**, not wrapped in
+  `{devices: [...]}`:
+  {
+    "data": [
+      { "device_id": "...", "name": "...", "platform": "...", "last_seen_at": 1751400000 }
+    ]
+  }
+}

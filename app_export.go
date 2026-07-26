@@ -27,7 +27,7 @@ func (a *App) exportRows(database, table, format string) error {
 		return err
 	}
 	format = strings.ToLower(format)
-	if format != "csv" && format != "sql" {
+	if format != "csv" && format != "sql" && format != "json" {
 		return fmt.Errorf("unsupported export format: %q", format)
 	}
 
@@ -63,16 +63,24 @@ func (a *App) exportRows(database, table, format string) error {
 		}
 	case "sql":
 		writeSQL(&buf, a.exportDialect(), database, table, rs)
+	case "json":
+		if err := writeJSON(&buf, rs); err != nil {
+			return err
+		}
 	}
 
 	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
 func exportFilter(format string) runtime.FileFilter {
-	if format == "sql" {
+	switch format {
+	case "sql":
 		return runtime.FileFilter{DisplayName: "SQL (*.sql)", Pattern: "*.sql"}
+	case "json":
+		return runtime.FileFilter{DisplayName: "JSON (*.json)", Pattern: "*.json"}
+	default:
+		return runtime.FileFilter{DisplayName: "CSV (*.csv)", Pattern: "*.csv"}
 	}
-	return runtime.FileFilter{DisplayName: "CSV (*.csv)", Pattern: "*.csv"}
 }
 
 // exportDialect picks the quoting rules matching the active connection so SQL
@@ -111,6 +119,24 @@ func writeCSV(buf *bytes.Buffer, rs dbtypes.ResultSet) error {
 	}
 	w.Flush()
 	return w.Error()
+}
+
+func writeJSON(buf *bytes.Buffer, rs dbtypes.ResultSet) error {
+	rows := make([]map[string]any, len(rs.Rows))
+	for i, row := range rs.Rows {
+		obj := make(map[string]any, len(rs.Columns))
+		for j, c := range rs.Columns {
+			v := cellAt(row, j)
+			if b, ok := v.([]byte); ok {
+				v = string(b)
+			}
+			obj[c.Name] = v
+		}
+		rows[i] = obj
+	}
+	enc := json.NewEncoder(buf)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rows)
 }
 
 func writeSQL(buf *bytes.Buffer, d sqlbuilder.Dialect, namespace, table string, rs dbtypes.ResultSet) {

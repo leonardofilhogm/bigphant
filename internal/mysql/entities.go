@@ -193,6 +193,8 @@ func (c *Conn) EntityDefinition(database, _ /* schema */, kind, name string) (st
 	quoted := quoteMySQLQualified(database, name)
 	var stmt string
 	switch kind {
+	case "table":
+		stmt = fmt.Sprintf("SHOW CREATE TABLE %s", quoted)
 	case "view":
 		stmt = fmt.Sprintf("SHOW CREATE VIEW %s", quoted)
 	case "function":

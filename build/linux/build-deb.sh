@@ -23,6 +23,7 @@ mkdir -p dist
 
 echo ">> Building builder image ($PLATFORM)..."
 docker build --platform "$PLATFORM" \
+  --build-arg VERSION="$VERSION" \
   -f build/linux/Dockerfile \
   -t "$IMAGE" .
 

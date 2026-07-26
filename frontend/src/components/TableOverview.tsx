@@ -3,18 +3,12 @@ import { ArrowDown, ArrowUp, Info, Loader2, Search } from "lucide-react"
 
 import { Input } from "@/components/ui/input"
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu"
-import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { TableActionsMenu } from "@/components/TableActionsMenu"
 import { cn } from "@/lib/utils"
 import { formatBytes, formatCount } from "@/lib/format"
 import type { TableSummary } from "@/lib/types"
@@ -42,14 +36,16 @@ interface TableOverviewProps {
   database: string
   tables: TableSummary[]
   loading: boolean
+  driver: string
+  canModifySchema: boolean
+  canExport: boolean
+  isExplicit?: boolean
   onOpenTable: (name: string, sub?: "data" | "structure") => void
-  onDestructive: (sql: string) => void
-  identQuote: "`" | '"'
-}
-
-function quoteIdent(name: string, identQuote: "`" | '"') {
-  if (identQuote === "`") return `\`${name.replaceAll("`", "``")}\``
-  return `"${name.replaceAll(`"`, `""`)}"`
+  onPlanRequired?: (message: string) => void
+  onMutated?: () => void
+  onRenamed?: (oldName: string, newName: string) => void
+  onDropped?: (table: string) => void
+  onSchemaChanged?: () => void
 }
 
 function compareRows(a: TableSummary, b: TableSummary, key: SortKey, dir: "asc" | "desc"): number {
@@ -74,9 +70,16 @@ export function TableOverview({
   database,
   tables,
   loading,
+  driver,
+  canModifySchema,
+  canExport,
+  isExplicit,
   onOpenTable,
-  onDestructive,
-  identQuote,
+  onPlanRequired,
+  onMutated,
+  onRenamed,
+  onDropped,
+  onSchemaChanged,
 }: TableOverviewProps) {
   const [sortBy, setSortBy] = useState<SortKey>("size_bytes")
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc")
@@ -189,59 +192,47 @@ export function TableOverview({
                 </tr>
               ) : (
                 visible.map((t) => (
-                  <ContextMenu key={t.name}>
-                    <ContextMenuTrigger asChild>
-                      <tr
-                        className="hover:bg-muted/50 cursor-pointer border-b transition-colors"
-                        onClick={() => onOpenTable(t.name)}
-                      >
-                        <td className="px-4 py-2 font-medium">{t.name}</td>
-                        <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
-                          {formatCount(t.row_count)}
-                        </td>
-                        <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
-                          {formatBytes(t.size_bytes)}
-                        </td>
-                        <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
-                          {formatBytes(t.data_size_bytes)}
-                        </td>
-                        <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
-                          {formatBytes(t.index_size_bytes)}
-                        </td>
-                        <td className="text-muted-foreground px-4 py-2">
-                          {t.charset || "—"}
-                        </td>
-                        <td className="text-muted-foreground px-4 py-2">
-                          {t.engine || "—"}
-                        </td>
-                      </tr>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent className="w-44">
-                      <ContextMenuItem onClick={() => onOpenTable(t.name)}>
-                        Open
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => onOpenTable(t.name, "structure")}>
-                        Open Structure
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        variant="destructive"
-                        onClick={() =>
-                          onDestructive(`TRUNCATE TABLE ${quoteIdent(t.name, identQuote)}`)
-                        }
-                      >
-                        Truncate
-                      </ContextMenuItem>
-                      <ContextMenuItem
-                        variant="destructive"
-                        onClick={() =>
-                          onDestructive(`DROP TABLE ${quoteIdent(t.name, identQuote)}`)
-                        }
-                      >
-                        Drop
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                  <TableActionsMenu
+                    key={t.name}
+                    database={database}
+                    table={t.name}
+                    driver={driver}
+                    rowCount={t.row_count}
+                    canModifySchema={canModifySchema}
+                    canExport={canExport}
+                    isExplicit={isExplicit}
+                    onOpenTable={onOpenTable}
+                    onPlanRequired={onPlanRequired}
+                    onMutated={onMutated}
+                    onRenamed={(newName) => onRenamed?.(t.name, newName)}
+                    onDropped={() => onDropped?.(t.name)}
+                    onSchemaChanged={onSchemaChanged}
+                  >
+                    <tr
+                      className="hover:bg-muted/50 cursor-pointer border-b transition-colors"
+                      onClick={() => onOpenTable(t.name)}
+                    >
+                      <td className="px-4 py-2 font-medium">{t.name}</td>
+                      <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
+                        {formatCount(t.row_count)}
+                      </td>
+                      <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
+                        {formatBytes(t.size_bytes)}
+                      </td>
+                      <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
+                        {formatBytes(t.data_size_bytes)}
+                      </td>
+                      <td className="text-muted-foreground px-4 py-2 text-right tabular-nums">
+                        {formatBytes(t.index_size_bytes)}
+                      </td>
+                      <td className="text-muted-foreground px-4 py-2">
+                        {t.charset || "—"}
+                      </td>
+                      <td className="text-muted-foreground px-4 py-2">
+                        {t.engine || "—"}
+                      </td>
+                    </tr>
+                  </TableActionsMenu>
                 ))
               )}
             </tbody>

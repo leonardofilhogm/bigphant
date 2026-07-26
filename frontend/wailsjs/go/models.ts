@@ -106,6 +106,7 @@ export namespace connections {
 	    ai_enabled: boolean;
 	    ai_mode: string;
 	    locked?: boolean;
+	    decrypt_error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConnectionMeta(source);
@@ -138,6 +139,7 @@ export namespace connections {
 	        this.ai_enabled = source["ai_enabled"];
 	        this.ai_mode = source["ai_mode"];
 	        this.locked = source["locked"];
+	        this.decrypt_error = source["decrypt_error"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -604,6 +606,9 @@ export namespace license {
 	    max_connections: number;
 	    connection_count: number;
 	    device_id: string;
+	    support_paywall_stage: string;
+	    support_ends_at: number;
+	    load_error?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Info(source);
@@ -623,6 +628,9 @@ export namespace license {
 	        this.max_connections = source["max_connections"];
 	        this.connection_count = source["connection_count"];
 	        this.device_id = source["device_id"];
+	        this.support_paywall_stage = source["support_paywall_stage"];
+	        this.support_ends_at = source["support_ends_at"];
+	        this.load_error = source["load_error"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -734,6 +742,20 @@ export namespace main {
 	        this.context_generated = source["context_generated"];
 	    }
 	}
+	export class AIPolicySettings {
+	    data_policy: string;
+	    require_approval: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIPolicySettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.data_policy = source["data_policy"];
+	        this.require_approval = source["require_approval"];
+	    }
+	}
 	export class AIStatus {
 	    has_key: boolean;
 	    enabled: boolean;
@@ -794,6 +816,32 @@ export namespace main {
 	        this.message = source["message"];
 	    }
 	}
+	export class UpdateInfo {
+	    available: boolean;
+	    current_version: string;
+	    latest_version: string;
+	    url: string;
+	    notes: string;
+	    published_at: number;
+	    checked_at: number;
+	    skipped: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.current_version = source["current_version"];
+	        this.latest_version = source["latest_version"];
+	        this.url = source["url"];
+	        this.notes = source["notes"];
+	        this.published_at = source["published_at"];
+	        this.checked_at = source["checked_at"];
+	        this.skipped = source["skipped"];
+	    }
+	}
 
 }
 
@@ -804,6 +852,11 @@ export namespace settings {
 	    default_transaction_mode: string;
 	    theme: string;
 	    onboarding_completed: boolean;
+	    row_panel_view: string;
+	    skipped_update_version: string;
+	    ai_data_policy: string;
+	    ai_auto_approve: boolean;
+	    filter_mode_by_table?: Record<string, string>;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppSettings(source);
@@ -815,6 +868,11 @@ export namespace settings {
 	        this.default_transaction_mode = source["default_transaction_mode"];
 	        this.theme = source["theme"];
 	        this.onboarding_completed = source["onboarding_completed"];
+	        this.row_panel_view = source["row_panel_view"];
+	        this.skipped_update_version = source["skipped_update_version"];
+	        this.ai_data_policy = source["ai_data_policy"];
+	        this.ai_auto_approve = source["ai_auto_approve"];
+	        this.filter_mode_by_table = source["filter_mode_by_table"];
 	    }
 	}
 
@@ -973,6 +1031,7 @@ export namespace sqlbuilder {
 	    column: string;
 	    comparator: string;
 	    value: string;
+	    operator?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Filter(source);
@@ -983,12 +1042,14 @@ export namespace sqlbuilder {
 	        this.column = source["column"];
 	        this.comparator = source["comparator"];
 	        this.value = source["value"];
+	        this.operator = source["operator"];
 	    }
 	}
 	export class FetchRowsRequest {
 	    database: string;
 	    table: string;
 	    filters: Filter[];
+	    raw_where?: string;
 	    limit: number;
 	    offset: number;
 	    order_by: string;
@@ -1003,6 +1064,7 @@ export namespace sqlbuilder {
 	        this.database = source["database"];
 	        this.table = source["table"];
 	        this.filters = this.convertValues(source["filters"], Filter);
+	        this.raw_where = source["raw_where"];
 	        this.limit = source["limit"];
 	        this.offset = source["offset"];
 	        this.order_by = source["order_by"];
@@ -1029,6 +1091,21 @@ export namespace sqlbuilder {
 	}
 	
 	
+	
+	export class TruncateOptions {
+	    restart_identity: boolean;
+	    cascade: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TruncateOptions(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.restart_identity = source["restart_identity"];
+	        this.cascade = source["cascade"];
+	    }
+	}
 
 }
 

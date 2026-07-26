@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,32 +55,46 @@ func main() {
 		port = "8787"
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/licenses/activate", handleActivate)
-	mux.HandleFunc("/v1/licenses/validate", handleValidate)
-	mux.HandleFunc("/v1/licenses/deactivate", handleDeactivate)
-	mux.HandleFunc("/v1/licenses/devices", handleDevices)
-	mux.HandleFunc("/v1/free/register", handleRegister)
+	mux.HandleFunc("/license/activate", handleActivate)
+	mux.HandleFunc("/license/validate", handleValidate)
+	mux.HandleFunc("/license/revoke", handleDeactivate)
+	mux.HandleFunc("/license/devices", handleDevices)
+	mux.HandleFunc("/license/register", handleRegister)
+	mux.HandleFunc("/license/latest-version", handleLatestVersion)
 	log.Printf("mock license API on :%s", port)
 	log.Printf("dev keys — Free: %s", "BP-FREE-DEV00-DEV01-DEV02-DEV03")
 	log.Printf("dev keys — Pro:  %s", "BP-PRO-DEV00-DEV01-DEV02-DEV03")
 	log.Fatal(http.ListenAndServe(":"+port, mux))
 }
 
-func writeJSON(w http.ResponseWriter, status int, ok bool, data any, errCode, errMsg string) {
+// writeJSON writes a success envelope ({"data":...}) with the given status
+// (should be 2xx). Callers use writeError for failures.
+func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	env := map[string]any{"ok": ok, "data": data}
-	if !ok {
-		env["error"] = map[string]string{"code": errCode, "message": errMsg}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// writeError writes a failure envelope ({"error":{code,message}}) with the
+// given status (should be non-2xx). data is optional extra payload alongside
+// the error, e.g. the device list on a 409 DeviceLimitReached.
+func writeError(w http.ResponseWriter, status int, code, message string, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	env := map[string]any{"error": map[string]string{"code": code, "message": message}}
+	if data != nil {
+		env["data"] = data
 	}
 	_ = json.NewEncoder(w).Encode(env)
 }
 
 func handleRegister(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Email string `json:"email"` }
+	var req struct {
+		Email string `json:"email"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.Email == "" {
-		writeJSON(w, 400, false, nil, "InvalidKey", "email required")
+		writeError(w, 400, "InvalidKey", "email required", nil)
 		return
 	}
 	mu.Lock()
@@ -91,7 +106,7 @@ func handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	mu.Unlock()
 	log.Printf("registered %s -> %s", req.Email, key)
-	writeJSON(w, 200, true, map[string]string{"message": "check email (dev: use key " + key + ")"}, "", "")
+	writeJSON(w, 200, map[string]string{"message": "check email (dev: use key " + key + ")"})
 }
 
 func handleActivate(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +120,7 @@ func handleActivate(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	lic, ok := licenses[normalizeKey(req.Key)]
 	if !ok {
-		writeJSON(w, 400, false, nil, "InvalidKey", "unknown license key")
+		writeError(w, 404, "InvalidKey", "unknown license key", nil)
 		return
 	}
 	mu.Lock()
@@ -113,7 +128,7 @@ func handleActivate(w http.ResponseWriter, r *http.Request) {
 	for i := range devices {
 		if devices[i].LicenseID == req.Key && devices[i].DeviceID == req.DeviceID && devices[i].Active {
 			tok, _ := signToken(req.Key, lic, req.DeviceID)
-			writeJSON(w, 200, true, map[string]any{"token": tok}, "", "")
+			writeJSON(w, 200, map[string]any{"token": tok})
 			return
 		}
 	}
@@ -132,7 +147,7 @@ func handleActivate(w http.ResponseWriter, r *http.Request) {
 				"device_id": d.DeviceID, "name": d.Name, "platform": d.Platform, "last_seen_at": d.LastSeen,
 			})
 		}
-		writeJSON(w, 409, false, map[string]any{"devices": devs}, "DeviceLimitReached", "device limit reached")
+		writeError(w, 409, "DeviceLimitReached", "device limit reached", map[string]any{"devices": devs})
 		return
 	}
 	devices = append(devices, deviceRec{
@@ -141,12 +156,18 @@ func handleActivate(w http.ResponseWriter, r *http.Request) {
 	})
 	tok, err := signToken(req.Key, lic, req.DeviceID)
 	if err != nil {
-		writeJSON(w, 500, false, nil, "ServerError", err.Error())
+		writeError(w, 500, "ServerError", err.Error(), nil)
 		return
 	}
-	writeJSON(w, 200, true, map[string]string{"token": tok}, "", "")
+	writeJSON(w, 200, map[string]string{"token": tok})
 }
 
+// handleValidate additionally echoes a QA-only support-paywall signal
+// (docs/specs/license-api-production.md) when SUPPORT_PAYWALL_STAGE is set,
+// e.g. `SUPPORT_PAYWALL_STAGE=imminent_expiration go run ./tools/mock-license-api`.
+// SUPPORT_ENDS_AT (unix seconds) overrides the default of "5 days from now".
+// Unset (the default) means both fields come back null, like production for
+// an account with no support window.
 func handleValidate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token    string `json:"token"`
@@ -155,46 +176,54 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	claims, err := parseToken(req.Token)
 	if err != nil {
-		writeJSON(w, 400, false, nil, "Revoked", "invalid token")
+		writeError(w, 403, "Revoked", "invalid token", nil)
 		return
 	}
 	key := claims["license_key"].(string)
 	lic, ok := licenses[normalizeKey(key)]
 	if !ok {
-		writeJSON(w, 400, false, nil, "Revoked", "license not found")
+		writeError(w, 403, "Revoked", "license not found", nil)
 		return
 	}
 	tok, err := signToken(key, lic, req.DeviceID)
 	if err != nil {
-		writeJSON(w, 500, false, nil, "ServerError", err.Error())
+		writeError(w, 500, "ServerError", err.Error(), nil)
 		return
 	}
-	writeJSON(w, 200, true, map[string]string{"token": tok}, "", "")
+	resp := map[string]any{"token": tok}
+	if stage := os.Getenv("SUPPORT_PAYWALL_STAGE"); stage != "" {
+		resp["support_paywall_stage"] = stage
+		if raw := os.Getenv("SUPPORT_ENDS_AT"); raw != "" {
+			if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				resp["support_ends_at"] = secs
+			}
+		} else {
+			resp["support_ends_at"] = time.Now().Add(5 * 24 * time.Hour).Unix()
+		}
+	}
+	writeJSON(w, 200, resp)
 }
 
 func handleDeactivate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Key            string `json:"key"`
-		DeviceID       string `json:"device_id"`
-		TargetDeviceID string `json:"target_device_id"`
+		LicenseKey string `json:"licenseKey"`
+		DeviceID   string `json:"deviceId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	mu.Lock()
 	defer mu.Unlock()
-	target := req.DeviceID
-	if req.TargetDeviceID != "" {
-		target = req.TargetDeviceID
-	}
 	for i := range devices {
-		if devices[i].LicenseID == req.Key && devices[i].DeviceID == target {
+		if devices[i].LicenseID == req.LicenseKey && devices[i].DeviceID == req.DeviceID {
 			devices[i].Active = false
 		}
 	}
-	writeJSON(w, 200, true, nil, "", "")
+	writeJSON(w, 200, nil)
 }
 
 func handleDevices(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Key string `json:"key"` }
+	var req struct {
+		Key string `json:"key"`
+	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	mu.Lock()
 	defer mu.Unlock()
@@ -206,7 +235,32 @@ func handleDevices(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	writeJSON(w, 200, true, list, "", "")
+	writeJSON(w, 200, list)
+}
+
+// handleLatestVersion serves docs/specs/update-check.md §3. The canned
+// response is overridable via LATEST_VERSION/LATEST_URL/LATEST_NOTES so QA
+// can exercise the pill without redeploying anything. LATEST_VERSION unset
+// (or "0.0.0") means "nothing newer" — the client compares versions itself.
+func handleLatestVersion(w http.ResponseWriter, r *http.Request) {
+	version := os.Getenv("LATEST_VERSION")
+	if version == "" {
+		version = "0.0.0"
+	}
+	url := os.Getenv("LATEST_URL")
+	if url == "" {
+		url = "https://bigphant.app/download"
+	}
+	notes := os.Getenv("LATEST_NOTES")
+	if notes == "" {
+		notes = "- New maintenance menu\n- Bug fixes"
+	}
+	writeJSON(w, 200, map[string]any{
+		"version":      version,
+		"url":          url,
+		"notes":        notes,
+		"published_at": time.Now().Unix(),
+	})
 }
 
 func normalizeKey(k string) string { return strings.ToUpper(strings.TrimSpace(k)) }

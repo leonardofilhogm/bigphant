@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 
 	"bigphant/internal/ai"
 	"bigphant/internal/apperror"
 	"bigphant/internal/connections"
+	"bigphant/internal/crypto"
 	"bigphant/internal/dbcontext"
 	"bigphant/internal/dbtypes"
 	"bigphant/internal/engine"
@@ -18,6 +20,7 @@ import (
 	"bigphant/internal/settings"
 	"bigphant/internal/sqlbuilder"
 	"bigphant/internal/sqlite"
+	"bigphant/internal/update"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -30,6 +33,7 @@ type App struct {
 	settingsStore *settings.Store
 	settings      settings.AppSettings
 	licenseSvc    *license.Service
+	updateChecker *update.Checker
 	conn          engine.Engine
 	activeConnID  string
 
@@ -40,6 +44,12 @@ type App struct {
 	ctxStore *dbcontext.Store
 	aiConn   engine.Engine
 	aiConnDB string
+
+	// Pending per-query approval prompts, keyed by request id. AIChat blocks on
+	// the channel while the frontend dialog is open; ApproveAISQL — arriving on
+	// its own Wails goroutine — delivers the decision.
+	aiApprovalMu sync.Mutex
+	aiApprovals  map[string]chan string
 }
 
 // NewApp creates a new App application struct.
@@ -50,6 +60,23 @@ func NewApp() *App {
 // startup is called when the app starts.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+
+	// Resolve (or generate, on first launch) the per-machine master key before
+	// any store touches Encrypt/Decrypt, so a fatal failure — the OS keychain
+	// denies access AND the fallback keyfile can't be written — surfaces as a
+	// dialog here instead of deep inside some unrelated call.
+	// See docs/specs/keychain-master-key.md §4.
+	if err := crypto.EnsureMasterKey(); err != nil {
+		log.Printf("bigphant: master key unavailable: %v", err)
+		runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
+			Type:    runtime.ErrorDialog,
+			Title:   "Bigphant",
+			Message: "Bigphant can't securely store your connections: it has no access to the system keychain and can't write its local key file.\n\n" + err.Error() + "\n\nThe app will now quit.",
+		})
+		runtime.Quit(ctx)
+		return
+	}
+
 	store, err := connections.NewStore()
 	if err != nil {
 		log.Printf("bigphant: failed to init connection store: %v", err)
@@ -76,6 +103,13 @@ func (a *App) startup(ctx context.Context) {
 	runtime.MenuSetApplicationMenu(ctx, a.buildMenu())
 	runtime.MenuUpdateApplicationMenu(ctx)
 
+	// Under `wails dev`, hit a local mock of the license/update API instead of
+	// the production endpoint, so licensing/update-check work can be tested
+	// without touching automate.trato.site.
+	if runtime.Environment(ctx).BuildType == "dev" {
+		license.APIBase = "http://localhost:3000"
+	}
+
 	lic, err := license.NewService()
 	if err != nil {
 		log.Printf("bigphant: failed to init license: %v", err)
@@ -94,6 +128,8 @@ func (a *App) startup(ctx context.Context) {
 	} else {
 		a.ctxStore = cs
 	}
+
+	a.startUpdateChecker(ctx)
 }
 
 // shutdown closes the active connection pool on app exit.
@@ -341,6 +377,18 @@ func (a *App) FetchRows(req sqlbuilder.FetchRowsRequest) (mysql.ResultSet, error
 	if err := a.requireConn(); err != nil {
 		return mysql.ResultSet{}, err
 	}
+	// The filter bar's "Plain SQL" mode sends a raw WHERE-clause expression
+	// (BuildSelectDialect wraps it in parens as the sole predicate). Reject a
+	// blob that splits into >=2 statements before it ever reaches SQL —
+	// mirrors the ExecuteRaw guard, closing off the "1=1; DROP TABLE x" route.
+	if raw := req.RawWhere; raw != "" {
+		if stmts := sqlbuilder.SplitStatements(raw, a.alterDialect()); len(stmts) > 1 {
+			return mysql.ResultSet{}, apperror.Error{
+				Code:    "MULTI_STATEMENT",
+				Message: "Multiple SQL statements in one filter — Plain SQL mode accepts a single WHERE expression.",
+			}
+		}
+	}
 	return a.conn.FetchRows(req)
 }
 
@@ -403,6 +451,16 @@ func (a *App) RollbackTransaction() error {
 func (a *App) ExecuteRaw(query string, opts ExecOptions) (mysql.RawResult, error) {
 	if err := a.requireConn(); err != nil {
 		return mysql.RawResult{}, err
+	}
+	// Server-side floor (docs/specs/sql-editor-statement-splitting.md M7): a
+	// blob that splits into >=2 statements is rejected before any gate below
+	// runs, so FirstKeyword-based classification never sees a multi-statement
+	// blob (the "SELECT 1; DROP TABLE users" evasion, spec §2).
+	if stmts := sqlbuilder.SplitStatements(query, a.alterDialect()); len(stmts) > 1 {
+		return mysql.RawResult{}, apperror.Error{
+			Code:    "MULTI_STATEMENT",
+			Message: "Multiple SQL statements in one call — run statements individually or use Run All.",
+		}
 	}
 	if sqlbuilder.IsSchemaDDL(query) && a.licenseSvc != nil {
 		if err := a.gateLicense(a.licenseSvc.Require(license.FeatModifySchema)); err != nil {

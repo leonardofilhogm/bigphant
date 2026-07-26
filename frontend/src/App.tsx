@@ -14,6 +14,7 @@ import { Workspace } from "@/pages/Workspace"
 import { useLicense } from "@/hooks/useLicense"
 import { useMenuEvents } from "@/lib/useMenuEvents"
 import { api } from "@/lib/api"
+import { defaultAppSettings } from "@/lib/types"
 import type { AppSettings, ConnectionMeta } from "@/lib/types"
 
 function App() {
@@ -54,6 +55,14 @@ function App() {
   useEffect(() => {
     return EventsOn("license:close-upsell", () => setCloseUpsell(true))
   }, [])
+
+  // Surfaced instead of silently reverting to "unactivated" when license.enc
+  // exists but can't be decrypted (e.g. this machine's keychain key changed).
+  useEffect(() => {
+    if (license?.load_error) {
+      toast.error("License couldn't be loaded", { description: license.load_error })
+    }
+  }, [license?.load_error])
 
   // macOS double-click-to-zoom. Wails' CSS drag regions move the frameless
   // window but don't inherit the native title-bar double-click behavior, so we
@@ -100,12 +109,7 @@ function App() {
     setShowWelcome(false)
     const next = settings
       ? { ...settings, onboarding_completed: true }
-      : {
-          allow_destructive_without_where: false,
-          default_transaction_mode: "auto_commit",
-          theme: "system",
-          onboarding_completed: true,
-        }
+      : { ...defaultAppSettings, onboarding_completed: true }
     setSettings(next)
     try {
       await api.updateSettings(next)
@@ -185,6 +189,7 @@ function App() {
               onManageLicense={openActivation}
               onReplayWelcome={() => setShowWelcome(true)}
               onLicenseSignOut={handleLicenseSignOut}
+              onLicenseRefresh={refresh}
             />
           </div>
         ))
@@ -195,6 +200,7 @@ function App() {
           onOpen={activateConnection}
           onManageLicense={openActivation}
           onLicenseSignOut={handleLicenseSignOut}
+          onLicenseRefresh={refresh}
         />
       )}
 
@@ -209,7 +215,11 @@ function App() {
         onClose={() => setPaywall({ open: false, message: "" })}
       />
 
-      <CloseUpsellModal open={closeUpsell} checkoutUrl={license?.checkout_url ?? ""} />
+      <CloseUpsellModal
+        open={closeUpsell}
+        checkoutUrl={license?.checkout_url ?? ""}
+        onDismiss={() => setCloseUpsell(false)}
+      />
 
       <Toaster position="bottom-right" />
     </ThemeProvider>

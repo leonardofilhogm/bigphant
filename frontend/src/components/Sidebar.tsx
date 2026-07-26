@@ -41,8 +41,11 @@ import {
 } from "@/components/ui/context-menu"
 import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
-import { formatCount } from "@/lib/format"
+import { formatCount, quoteIdentDisplay } from "@/lib/format"
+import { isPlanRequired, parseAppError } from "@/lib/errors"
 import { entityTabId } from "@/components/EntityDefinition"
+import { TableActionsMenu } from "@/components/TableActionsMenu"
+import { TypeNameConfirmModal } from "@/components/TypeNameConfirmModal"
 import type { Entity, TableSummary } from "@/lib/types"
 import type { LucideIcon } from "lucide-react"
 
@@ -63,7 +66,12 @@ interface SidebarProps {
   databases: string[]
   database: string
   onDatabaseChange: (db: string) => void
+  /** Bump (any change) to open the "Switch database" picker imperatively,
+   *  e.g. from the native menu's ⇧⌘K accelerator. */
+  openPickerSignal?: number
   onCreateDatabase: (name: string) => Promise<void>
+  onRefreshDatabases?: () => void
+  onDatabaseDropped?: (name: string) => void
   schemas?: string[]
   schema?: string
   onSchemaChange?: (schema: string) => void
@@ -75,7 +83,14 @@ interface SidebarProps {
   activeEntityId: string | null
   onOpenTable: (table: string, sub?: "data" | "structure") => void
   onOpenEntity: (entity: Entity, sub?: "data" | "definition") => void
-  onDestructive: (sql: string) => void
+  canModifySchema: boolean
+  canExport: boolean
+  isExplicit?: boolean
+  onPlanRequired?: (message: string) => void
+  onMutated?: () => void
+  onRenamed?: (oldName: string, newName: string) => void
+  onDropped?: (table: string) => void
+  onSchemaChanged?: () => void
 }
 
 export function Sidebar({
@@ -84,7 +99,10 @@ export function Sidebar({
   databases,
   database,
   onDatabaseChange,
+  openPickerSignal,
   onCreateDatabase,
+  onRefreshDatabases,
+  onDatabaseDropped,
   schemas,
   schema,
   onSchemaChange,
@@ -96,7 +114,14 @@ export function Sidebar({
   activeEntityId,
   onOpenTable,
   onOpenEntity,
-  onDestructive,
+  canModifySchema,
+  canExport,
+  isExplicit,
+  onPlanRequired,
+  onMutated,
+  onRenamed,
+  onDropped,
+  onSchemaChanged,
 }: SidebarProps) {
   const [query, setQuery] = useState("")
   const q = query.toLowerCase()
@@ -167,10 +192,94 @@ export function Sidebar({
 
   const canCreateDatabase = driver !== "postgres"
 
-  const identQuote = driver === "postgres" ? `"` : "`"
-  function quoteIdent(name: string) {
-    if (identQuote === "`") return `\`${name.replaceAll("`", "``")}\``
-    return `"${name.replaceAll(`"`, `""`)}"`
+  const [dropDbTarget, setDropDbTarget] = useState<string | null>(null)
+  const [dropDbSql, setDropDbSql] = useState<string | null>(null)
+  const [dropDbConfirming, setDropDbConfirming] = useState(false)
+
+  useEffect(() => {
+    if (!dropDbTarget) return
+    let cancelled = false
+    api
+      .previewDropDatabase(dropDbTarget)
+      .then((sql) => !cancelled && setDropDbSql(sql))
+      .catch((e) => toast.error("Preview failed", { description: parseAppError(e).message }))
+    return () => {
+      cancelled = true
+    }
+  }, [dropDbTarget])
+
+  async function copyDbName(name: string) {
+    try {
+      await navigator.clipboard.writeText(quoteIdentDisplay(name, driver ?? "mysql"))
+      toast.success("Copied to clipboard")
+    } catch (e) {
+      toast.error("Failed to copy", { description: String(e) })
+    }
+  }
+
+  function focusNewDatabase() {
+    setPickerOpen(true)
+    requestAnimationFrame(() => createInputRef.current?.focus())
+  }
+
+  function openDropDatabase(name: string) {
+    if (driver === "postgres" && name === database) return // disabled item, defense in depth
+    setDropDbTarget(name)
+  }
+
+  function closeDropDatabase() {
+    setDropDbTarget(null)
+    setDropDbSql(null)
+  }
+
+  async function confirmDropDatabase() {
+    if (!dropDbTarget) return
+    setDropDbConfirming(true)
+    try {
+      await api.dropDatabase(dropDbTarget, true)
+      toast.success(`Dropped database ${dropDbTarget}`)
+      onDatabaseDropped?.(dropDbTarget)
+      closeDropDatabase()
+    } catch (e) {
+      if (isPlanRequired(e)) {
+        onPlanRequired?.(parseAppError(e).message)
+      } else {
+        toast.error("Drop failed", { description: parseAppError(e).message })
+      }
+    } finally {
+      setDropDbConfirming(false)
+    }
+  }
+
+  // Shared context-menu content for the database button and each row in the
+  // "Switch database" picker — Copy name / Refresh / New database… / Drop
+  // database… (M7). Drop is hidden entirely for SQLite (one file = one
+  // database) and disabled for Postgres' own currently-connected database
+  // (the server refuses to drop it).
+  function dbContextMenuItems(name: string) {
+    const isCurrent = name === database
+    return (
+      <ContextMenuContent className="w-44">
+        <ContextMenuItem onClick={() => copyDbName(name)}>Copy name</ContextMenuItem>
+        <ContextMenuItem onClick={() => onRefreshDatabases?.()}>Refresh</ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={focusNewDatabase}>New database…</ContextMenuItem>
+        {driver !== "sqlite" && (
+          <ContextMenuItem
+            variant="destructive"
+            disabled={driver === "postgres" && isCurrent}
+            title={
+              driver === "postgres" && isCurrent
+                ? "Connect to another database to drop this one"
+                : undefined
+            }
+            onClick={() => openDropDatabase(name)}
+          >
+            Drop database…
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    )
   }
 
   async function handleCreate() {
@@ -193,6 +302,17 @@ export function Sidebar({
     }
   }, [pickerOpen])
 
+  // Opened via the native menu (⇧⌘K / Connections > Switch Database…), which
+  // has no direct handle on this internal dialog state.
+  const isFirstOpenSignal = useRef(true)
+  useEffect(() => {
+    if (isFirstOpenSignal.current) {
+      isFirstOpenSignal.current = false
+      return
+    }
+    setPickerOpen(true)
+  }, [openPickerSignal])
+
   useEffect(() => {
     if (!schemaPickerOpen) {
       setSchemaSearch("")
@@ -202,14 +322,19 @@ export function Sidebar({
   return (
     <div className="bg-sidebar text-sidebar-foreground flex h-full w-60 shrink-0 flex-col border-r">
       <div className="p-2">
-        <button
-          onClick={() => setPickerOpen(true)}
-          className="flex h-8 w-full items-center gap-1.5 rounded-md border bg-transparent px-2.5 text-xs transition-colors hover:bg-accent"
-        >
-          <Database className="text-muted-foreground size-3.5 shrink-0" />
-          <span className="flex-1 truncate text-left">{database || "Select database"}</span>
-          <ChevronDown className="text-muted-foreground size-3.5 shrink-0" />
-        </button>
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <button
+              onClick={() => setPickerOpen(true)}
+              className="flex h-8 w-full items-center gap-1.5 rounded-md border bg-transparent px-2.5 text-xs transition-colors hover:bg-accent"
+            >
+              <Database className="text-muted-foreground size-3.5 shrink-0" />
+              <span className="flex-1 truncate text-left">{database || "Select database"}</span>
+              <ChevronDown className="text-muted-foreground size-3.5 shrink-0" />
+            </button>
+          </ContextMenuTrigger>
+          {database && dbContextMenuItems(database)}
+        </ContextMenu>
       </div>
 
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
@@ -237,20 +362,25 @@ export function Sidebar({
                 <li className="text-muted-foreground px-3 py-2 text-xs">No results.</li>
               )}
               {filteredDbs.map((db) => (
-                <li key={db}>
-                  <button
-                    onClick={() => selectDb(db)}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs transition-colors",
-                      db === database
-                        ? "bg-accent text-accent-foreground font-medium"
-                        : "hover:bg-accent/50"
-                    )}
-                  >
-                    <Database className="text-muted-foreground size-3.5 shrink-0" />
-                    {db}
-                  </button>
-                </li>
+                <ContextMenu key={db}>
+                  <ContextMenuTrigger asChild>
+                    <li>
+                      <button
+                        onClick={() => selectDb(db)}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded px-3 py-1.5 text-left text-xs transition-colors",
+                          db === database
+                            ? "bg-accent text-accent-foreground font-medium"
+                            : "hover:bg-accent/50"
+                        )}
+                      >
+                        <Database className="text-muted-foreground size-3.5 shrink-0" />
+                        {db}
+                      </button>
+                    </li>
+                  </ContextMenuTrigger>
+                  {dbContextMenuItems(db)}
+                </ContextMenu>
               ))}
             </ul>
           </ScrollArea>
@@ -379,46 +509,48 @@ export function Sidebar({
                   <TooltipProvider delayDuration={400}>
                   <ul>
                     {filtered.map((t) => (
-                      <ContextMenu key={t.name}>
-                        <ContextMenuTrigger asChild>
-                          <li>
-                            <button
-                              onClick={() => onOpenTable(t.name)}
+                      <TableActionsMenu
+                        key={t.name}
+                        database={namespace}
+                        table={t.name}
+                        driver={driver ?? "mysql"}
+                        rowCount={t.row_count}
+                        canModifySchema={canModifySchema}
+                        canExport={canExport}
+                        isExplicit={isExplicit}
+                        onOpenTable={onOpenTable}
+                        onPlanRequired={onPlanRequired}
+                        onMutated={onMutated}
+                        onRenamed={(newName) => onRenamed?.(t.name, newName)}
+                        onDropped={() => onDropped?.(t.name)}
+                        onSchemaChanged={onSchemaChanged}
+                      >
+                        <li>
+                          <button
+                            onClick={() => onOpenTable(t.name)}
+                            className={cn(
+                              "flex w-full items-center gap-2 rounded py-1 pl-2 pr-3 text-left text-xs transition-colors",
+                              activeTable === t.name
+                                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                                : "hover:bg-sidebar-accent/50"
+                            )}
+                          >
+                            <Table2 className="text-muted-foreground size-3.5 shrink-0" />
+                            <TableLabel name={t.name} />
+                            <span
+                              title={t.row_count.toLocaleString()}
                               className={cn(
-                                "flex w-full items-center gap-2 rounded py-1 pl-2 pr-3 text-left text-xs transition-colors",
+                                "min-w-8 shrink-0 text-right tabular-nums text-[10px]",
                                 activeTable === t.name
-                                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                                  : "hover:bg-sidebar-accent/50"
+                                  ? "text-sidebar-accent-foreground/70"
+                                  : "text-muted-foreground"
                               )}
                             >
-                              <Table2 className="text-muted-foreground size-3.5 shrink-0" />
-                              <TableLabel name={t.name} />
-                              <span className="text-muted-foreground shrink-0 tabular-nums text-[10px]">
-                                {formatCount(t.row_count)}
-                              </span>
-                            </button>
-                          </li>
-                        </ContextMenuTrigger>
-                        <ContextMenuContent className="w-44">
-                          <ContextMenuItem onClick={() => onOpenTable(t.name)}>Open</ContextMenuItem>
-                          <ContextMenuItem onClick={() => onOpenTable(t.name, "structure")}>
-                            Open Structure
-                          </ContextMenuItem>
-                          <ContextMenuSeparator />
-                          <ContextMenuItem
-                            variant="destructive"
-                            onClick={() => onDestructive(`TRUNCATE TABLE ${quoteIdent(t.name)}`)}
-                          >
-                            Truncate
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            variant="destructive"
-                            onClick={() => onDestructive(`DROP TABLE ${quoteIdent(t.name)}`)}
-                          >
-                            Drop
-                          </ContextMenuItem>
-                        </ContextMenuContent>
-                      </ContextMenu>
+                              {formatCount(t.row_count)}
+                            </span>
+                          </button>
+                        </li>
+                      </TableActionsMenu>
                     ))}
                   </ul>
                   </TooltipProvider>
@@ -464,7 +596,7 @@ export function Sidebar({
                                   <Icon className="text-muted-foreground size-3.5 shrink-0" />
                                   <span className="min-w-0 flex-1 truncate">{entity.name}</span>
                                   {entity.extra && (
-                                    <span className="text-muted-foreground max-w-[40%] truncate text-[10px]">
+                                    <span className="text-muted-foreground max-w-[40%] shrink-0 truncate text-right text-[10px]">
                                       {entity.extra}
                                     </span>
                                   )}
@@ -496,6 +628,16 @@ export function Sidebar({
           </div>
         )}
       </ScrollArea>
+
+      <TypeNameConfirmModal
+        open={dropDbTarget !== null}
+        title="Drop database"
+        objectName={dropDbTarget ?? ""}
+        sql={dropDbSql}
+        confirming={dropDbConfirming}
+        onConfirm={confirmDropDatabase}
+        onClose={closeDropDatabase}
+      />
     </div>
   )
 }
@@ -518,7 +660,7 @@ function TableLabel({ name }: { name: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="flex min-w-0 flex-1">
+        <span className="flex min-w-0 flex-1 overflow-hidden">
           <span className="min-w-0 truncate">{head}</span>
           <span className="shrink-0">{tail}</span>
         </span>

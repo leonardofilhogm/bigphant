@@ -227,8 +227,14 @@ func (a *App) AIChat(req AIChatRequest) (AIChatResponse, error) {
 	if cfg.Model == "" {
 		return AIChatResponse{}, errors.New("select an AI model in Settings first")
 	}
-	if err := a.ensureAIConn(req.Database); err != nil {
-		return AIChatResponse{}, err
+	policy := a.aiPolicy()
+
+	// Propose-only never touches the database, so it needs no read-only pool —
+	// and must not open one. Every other tier does.
+	if policy != ai.PolicyPropose {
+		if err := a.ensureAIConn(req.Database); err != nil {
+			return AIChatResponse{}, err
+		}
 	}
 
 	contextMD, _ := a.GetDBContext(req.Database)
@@ -238,10 +244,32 @@ func (a *App) AIChat(req AIChatRequest) (AIChatResponse, error) {
 		history = append(history, ai.Message{Role: m.Role, Content: m.Content})
 	}
 
+	// approveAllTurn is a local latch: "Approve all" covers the rest of this one
+	// turn and dies with it, so it can never become a persisted bypass.
+	approveAllTurn := false
+
 	runSQL := func(q string) ([]string, [][]any, error) {
 		if !sqlbuilder.IsReadOnly(q) {
 			return nil, nil, errors.New("only read-only SELECT statements are allowed")
 		}
+
+		// Gate BEFORE execution — the user decides whether this statement runs
+		// at all, rather than being told about it afterwards.
+		if !a.settings.AIAutoApprove && !approveAllTurn {
+			decision, err := a.requestApproval(q, req.Database)
+			if err != nil {
+				return nil, nil, err
+			}
+			switch decision {
+			case approveAll:
+				approveAllTurn = true
+			case approveDeny:
+				// Returned as a normal tool error so the model is told it was
+				// denied and can adapt, instead of the turn failing outright.
+				return nil, nil, errors.New("the user denied permission to run this query")
+			}
+		}
+
 		res, err := a.aiConn.ExecuteRaw(q, req.Database, false, false)
 		if err != nil {
 			return nil, nil, err
@@ -256,6 +284,15 @@ func (a *App) AIChat(req AIChatRequest) (AIChatResponse, error) {
 		for i, c := range res.ResultSet.Columns {
 			cols[i] = c.Name
 		}
+
+		// Show the user the full result locally. Under execute_blind this is the
+		// only place the rows surface at all — the model gets shape only.
+		runtime.EventsEmit(a.ctx, "ai:result", AIResultEvent{
+			SQL:     q,
+			Columns: cols,
+			Rows:    res.ResultSet.Rows,
+		})
+
 		return cols, res.ResultSet.Rows, nil
 	}
 
@@ -263,7 +300,7 @@ func (a *App) AIChat(req AIChatRequest) (AIChatResponse, error) {
 		runtime.EventsEmit(a.ctx, "ai:tool", ev)
 	}
 
-	assistant := ai.NewAssistant(ai.NewClient(cfg.APIKey), cfg.Model)
+	assistant := ai.NewAssistant(ai.NewClient(cfg.APIKey), cfg.Model, policy)
 	answer, _, err := assistant.Run(a.ctx, history, contextMD, req.Database, runSQL, onTool)
 	runtime.EventsEmit(a.ctx, "ai:done", nil)
 	if err != nil {

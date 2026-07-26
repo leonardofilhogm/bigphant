@@ -85,6 +85,12 @@ type ConnectionMeta struct {
 	AIMode    string `json:"ai_mode"`
 
 	Locked bool `json:"locked,omitempty"`
+
+	// DecryptError is set instead of every other field when the connection
+	// file exists but can't be decrypted (deleted keychain entry, file copied
+	// from another machine — docs/specs/keychain-master-key.md §7). The
+	// frontend must show this rather than letting the connection vanish.
+	DecryptError string `json:"decrypt_error,omitempty"`
 }
 
 // ConnectionInput is the payload from the New/Edit Connection form.

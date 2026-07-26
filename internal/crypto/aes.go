@@ -1,10 +1,13 @@
 // Package crypto provides AES-256-GCM helpers for encrypting connection
-// profile files on disk.
+// profile files, the AI config, and the license blob on disk.
 //
-// KNOWN POC WEAKNESS: the encryption key is a static, app-bound constant
-// compiled into the binary. Anyone with the binary can decrypt connection
-// files. This is acceptable only for the proof of concept; v0.2 must derive
-// the key from (or store it in) the macOS Keychain. See docs/prd.md §5, §11.
+// The key is a random 256-bit value generated once per OS user account per
+// machine, stored in the platform's native secret store (macOS Keychain,
+// Windows Credential Manager, Linux Secret Service) via key.go/keyring.go,
+// falling back to a 0600 keyfile when no such backend exists (keyfile.go).
+// It is never compiled into the binary and never shared across machines —
+// see docs/specs/keychain-master-key.md for the full design, including the
+// documented limitation that .enc files are not portable between machines.
 package crypto
 
 import (
@@ -15,26 +18,22 @@ import (
 	"io"
 )
 
-// pocKey is a fixed 32-byte (AES-256) key. See the package doc for why this is
-// a known weakness slated for replacement by the Keychain in v0.2.
-var pocKey = [32]byte{
-	0x42, 0x69, 0x67, 0x70, 0x68, 0x61, 0x6e, 0x74,
-	0x2d, 0x70, 0x6f, 0x63, 0x2d, 0x73, 0x74, 0x61,
-	0x74, 0x69, 0x63, 0x2d, 0x6b, 0x65, 0x79, 0x2d,
-	0x76, 0x30, 0x31, 0x2d, 0x61, 0x65, 0x73, 0x32,
-}
-
-func gcm() (cipher.AEAD, error) {
-	block, err := aes.NewCipher(pocKey[:])
+func gcmWithKey(key [32]byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
 	}
 	return cipher.NewGCM(block)
 }
 
-// Encrypt seals plaintext with AES-256-GCM and returns nonce||ciphertext.
+// Encrypt seals plaintext with AES-256-GCM under the master key and returns
+// nonce||ciphertext.
 func Encrypt(plaintext []byte) ([]byte, error) {
-	aead, err := gcm()
+	key, err := loadMasterKey()
+	if err != nil {
+		return nil, err
+	}
+	aead, err := gcmWithKey(key)
 	if err != nil {
 		return nil, err
 	}
@@ -46,9 +45,17 @@ func Encrypt(plaintext []byte) ([]byte, error) {
 	return aead.Seal(nonce, nonce, plaintext, nil), nil
 }
 
-// Decrypt reverses Encrypt, expecting nonce||ciphertext.
+// Decrypt reverses Encrypt using the master key, expecting nonce||ciphertext.
 func Decrypt(data []byte) ([]byte, error) {
-	aead, err := gcm()
+	key, err := loadMasterKey()
+	if err != nil {
+		return nil, err
+	}
+	return decryptWithKey(data, key)
+}
+
+func decryptWithKey(data []byte, key [32]byte) ([]byte, error) {
+	aead, err := gcmWithKey(key)
 	if err != nil {
 		return nil, err
 	}
@@ -58,4 +65,44 @@ func Decrypt(data []byte) ([]byte, error) {
 	}
 	nonce, ciphertext := data[:ns], data[ns:]
 	return aead.Open(nil, nonce, ciphertext, nil)
+}
+
+// ErrKeyMismatch means ciphertext that neither the current master key nor the
+// legacy static keys can open — the file was written on another machine, or
+// this machine's key material changed after the file was encrypted (deleted
+// keychain entry, etc). Callers should surface this distinctly rather than
+// treating it as "file missing" or silently dropping the entry.
+var ErrKeyMismatch = errors.New("crypto: data cannot be decrypted with the master key or any legacy key")
+
+// DecryptMigrating decrypts data with the master key, falling back to the
+// legacy static keys used before the per-machine keychain migration (§6).
+// migrated reports whether a legacy key was needed; callers should then
+// immediately re-encrypt the plaintext with Encrypt and rewrite the file so
+// it upgrades to the master key on next use — this is what makes migration
+// lazy, idempotent, and crash-safe.
+func DecryptMigrating(data []byte) (plain []byte, migrated bool, err error) {
+	key, kerr := loadMasterKey()
+	return decryptMigratingCore(data, key, kerr)
+}
+
+// decryptMigratingCore holds DecryptMigrating's actual logic, parameterized
+// over the resolved master key so it can be unit-tested without depending on
+// the process-wide sync.Once cache in key.go.
+func decryptMigratingCore(data []byte, key [32]byte, keyErr error) (plain []byte, migrated bool, err error) {
+	if keyErr == nil {
+		if plain, err := decryptWithKey(data, key); err == nil {
+			return plain, false, nil
+		}
+	}
+
+	for _, legacy := range [][32]byte{legacyPocKey, legacyLicenseKey} {
+		if plain, err := decryptWithKey(data, legacy); err == nil {
+			return plain, true, nil
+		}
+	}
+
+	if keyErr != nil {
+		return nil, false, keyErr
+	}
+	return nil, false, ErrKeyMismatch
 }

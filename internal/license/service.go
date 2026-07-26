@@ -2,50 +2,71 @@ package license
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"bigphant/internal/crypto"
 )
 
 // State is the license state machine (§4).
 type State string
 
 const (
-	StateUnactivated   State = "unactivated"
-	StateActive        State = "active"
-	StateGrace         State = "grace"
-	StateReadOnly      State = "read_only"
-	StateRevoked       State = "revoked"
+	StateUnactivated State = "unactivated"
+	StateActive      State = "active"
+	StateGrace       State = "grace"
+	StateReadOnly    State = "read_only"
+	StateRevoked     State = "revoked"
 )
 
 // Info is the password-free license view for the frontend.
 type Info struct {
-	State             State      `json:"state"`
-	Plan              string     `json:"plan"`
-	Email             string     `json:"email"`
-	KeyMasked         string     `json:"key_masked"`
-	Features          FeatureSet `json:"features"`
-	LastValidatedAt   int64      `json:"last_validated_at"`
-	CanWrite          bool       `json:"can_write"`
-	ShowCloseUpsell   bool       `json:"show_close_upsell"`
-	CheckoutURL       string     `json:"checkout_url"`
-	MaxConnections    int        `json:"max_connections"`
-	ConnectionCount   int        `json:"connection_count"`
-	DeviceID          string     `json:"device_id"`
+	State           State      `json:"state"`
+	Plan            string     `json:"plan"`
+	Email           string     `json:"email"`
+	KeyMasked       string     `json:"key_masked"`
+	Features        FeatureSet `json:"features"`
+	LastValidatedAt int64      `json:"last_validated_at"`
+	CanWrite        bool       `json:"can_write"`
+	ShowCloseUpsell bool       `json:"show_close_upsell"`
+	CheckoutURL     string     `json:"checkout_url"`
+	MaxConnections  int        `json:"max_connections"`
+	ConnectionCount int        `json:"connection_count"`
+	DeviceID        string     `json:"device_id"`
+	// Support-renewal signal from the last successful validate (§ SupportPaywallStage
+	// in internal/license/client.go); "" means no support paywall to show.
+	SupportPaywallStage SupportPaywallStage `json:"support_paywall_stage"`
+	SupportEndsAt       int64               `json:"support_ends_at"`
+	// LoadError is set instead of silently reverting to "unactivated" when
+	// license.enc exists but couldn't be read — e.g. the keychain entry
+	// backing the master key changed or was deleted
+	// (docs/specs/keychain-master-key.md §7). Empty string means no error.
+	LoadError string `json:"load_error,omitempty"`
 }
 
 // Service manages activation, validation, and feature gates.
 type Service struct {
-	store    *Store
-	client   *Client
-	mu       sync.RWMutex
-	claims   *Claims
-	token    string
-	key      string
-	deviceID string
-	state    State
+	store               *Store
+	client              *Client
+	mu                  sync.RWMutex
+	claims              *Claims
+	token               string
+	key                 string
+	deviceID            string
+	state               State
+	supportPaywallStage SupportPaywallStage
+	supportEndsAt       int64
+	// loadErr is set when store.Load() failed at startup — most notably a
+	// crypto.ErrKeyMismatch from a deleted/changed keychain entry or a
+	// license.enc copied from another machine. The service still starts
+	// (state stays Unactivated) rather than failing NewApp entirely, but
+	// Info surfaces the distinct reason instead of silently looking like a
+	// license that was simply never activated.
+	loadErr error
 }
 
 func NewService() (*Service, error) {
@@ -65,7 +86,13 @@ func NewService() (*Service, error) {
 	}
 	claims, token, err := store.Load()
 	if err != nil {
-		return nil, err
+		// Don't fail the whole service on a corrupt/undecryptable license
+		// file — that would silently leave the app looking merely
+		// unactivated. Keep going in the Unactivated state and let Info
+		// surface the distinct reason.
+		log.Printf("bigphant: failed to load license: %v", err)
+		s.loadErr = err
+		return s, nil
 	}
 	if claims != nil {
 		claims.NormalizeFeatures()
@@ -122,19 +149,30 @@ func (s *Service) infoLocked(connectionCount int) Info {
 		}
 	}
 	canWrite := s.state == StateActive || s.state == StateGrace
+	loadError := ""
+	if s.loadErr != nil {
+		if errors.Is(s.loadErr, crypto.ErrKeyMismatch) {
+			loadError = "Your license can't be decrypted — the encryption key for this machine has changed. Re-activate your license."
+		} else {
+			loadError = "Your license file is unreadable and could not be loaded."
+		}
+	}
 	return Info{
-		State:           s.state,
-		Plan:            plan,
-		Email:           email,
-		KeyMasked:       masked,
-		Features:        feat,
-		LastValidatedAt: lastVal,
-		CanWrite:        canWrite,
-		ShowCloseUpsell: plan == "free" && s.state != StateUnactivated && s.state != StateRevoked,
-		CheckoutURL:     CheckoutURL,
-		MaxConnections:  maxConn,
-		ConnectionCount: connectionCount,
-		DeviceID:        s.deviceID,
+		State:               s.state,
+		Plan:                plan,
+		Email:               email,
+		KeyMasked:           masked,
+		Features:            feat,
+		LastValidatedAt:     lastVal,
+		CanWrite:            canWrite,
+		ShowCloseUpsell:     plan == "free" && s.state != StateUnactivated && s.state != StateRevoked,
+		CheckoutURL:         CheckoutURL,
+		MaxConnections:      maxConn,
+		ConnectionCount:     connectionCount,
+		DeviceID:            s.deviceID,
+		SupportPaywallStage: s.supportPaywallStage,
+		SupportEndsAt:       s.supportEndsAt,
+		LoadError:           loadError,
 	}
 }
 
@@ -268,11 +306,12 @@ func (s *Service) RequestFreeLicense(email string) error {
 func (s *Service) ForceValidate() (Info, error) {
 	s.mu.RLock()
 	token := s.token
+	key := s.key
 	s.mu.RUnlock()
 	if token == "" {
 		return Info{}, &ErrNotActivated{}
 	}
-	newToken, err := s.client.Validate(token)
+	result, err := s.client.Validate(key)
 	if err != nil {
 		if api, ok := err.(*APIError); ok {
 			switch api.Code {
@@ -282,6 +321,8 @@ func (s *Service) ForceValidate() (Info, error) {
 				s.claims = nil
 				s.token = ""
 				s.state = StateRevoked
+				s.supportPaywallStage = SupportPaywallNone
+				s.supportEndsAt = 0
 				s.mu.Unlock()
 				return Info{}, &ErrRevoked{}
 			case "Expired":
@@ -300,7 +341,7 @@ func (s *Service) ForceValidate() (Info, error) {
 		return Info{}, err
 	}
 	s.mu.Lock()
-	claims, err := s.store.parseJWT(newToken)
+	claims, err := s.store.parseJWT(result.Token)
 	if err != nil {
 		s.mu.Unlock()
 		return Info{}, err
@@ -308,9 +349,11 @@ func (s *Service) ForceValidate() (Info, error) {
 	claims.NormalizeFeatures()
 	claims.LastValidatedAt = time.Now().Unix()
 	claims.LicenseKey = s.key
-	_ = s.store.Save(newToken)
+	_ = s.store.Save(result.Token)
 	s.claims = claims
-	s.token = newToken
+	s.token = result.Token
+	s.supportPaywallStage = result.SupportPaywallStage
+	s.supportEndsAt = result.SupportEndsAt
 	s.recomputeStateLocked(time.Now())
 	info := s.infoLocked(0)
 	s.mu.Unlock()
@@ -325,6 +368,8 @@ func (s *Service) RemoveLicense() error {
 	s.token = ""
 	s.key = ""
 	s.state = StateUnactivated
+	s.supportPaywallStage = SupportPaywallNone
+	s.supportEndsAt = 0
 	s.mu.Unlock()
 	return nil
 }
@@ -345,6 +390,8 @@ func (s *Service) DeactivateThisDevice() error {
 	s.token = ""
 	s.key = ""
 	s.state = StateUnactivated
+	s.supportPaywallStage = SupportPaywallNone
+	s.supportEndsAt = 0
 	s.mu.Unlock()
 	return nil
 }
@@ -397,7 +444,10 @@ func (s *Service) recomputeStateLocked(now time.Time) {
 	s.state = StateActive
 }
 
-// PendingCloseUpsell is set when the user tries to quit on Free.
+// PendingCloseUpsell is set once the user explicitly confirms quitting from
+// the close-upsell modal, letting the resulting Quit() call bypass the
+// upsell. Every other close attempt (repeated Cmd+Q, the red button) keeps
+// re-showing the modal instead of quitting.
 var pendingCloseUpsell bool
 
 func SetPendingCloseUpsell(v bool) { pendingCloseUpsell = v }

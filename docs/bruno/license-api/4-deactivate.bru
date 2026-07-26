@@ -1,0 +1,39 @@
+meta {
+  name: Deactivate (release a seat)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/license/deactivate
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "key": "{{licenseKeyPro}}",
+    "device_id": "{{deviceId}}",
+    "target_device_id": ""
+  }
+}
+
+docs {
+  Frees a device seat. Used both by the app's own "sign out this device"
+  and (per the production spec) a web portal's "release" button — same
+  handler either way.
+  Source: `internal/license/client.go` `Deactivate()`.
+
+  Request fields:
+  - `key` (string, required)
+  - `device_id` (string, required) — the caller's device.
+  - `target_device_id` (string, optional) — seat to free; if omitted/blank,
+    `client.go` defaults it to `device_id` (i.e. "deactivate myself").
+
+  Success — HTTP 200: { "data": null }
+  Must be idempotent — freeing an already-free seat still returns 200.
+}

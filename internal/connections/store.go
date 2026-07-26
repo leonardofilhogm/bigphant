@@ -2,7 +2,9 @@ package connections
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,7 +53,10 @@ func (s *Store) List() ([]ConnectionMeta, error) {
 		id := strings.TrimSuffix(e.Name(), ".enc")
 		c, err := s.Get(id)
 		if err != nil {
-			// Skip unreadable files rather than failing the whole list.
+			// Surface unreadable connections instead of silently dropping
+			// them — a deleted/changed keychain entry must not make saved
+			// connections vanish with no explanation (docs/specs/keychain-master-key.md §7).
+			metas = append(metas, ConnectionMeta{ID: id, DecryptError: decryptErrorMessage(err)})
 			continue
 		}
 		metas = append(metas, c.Meta())
@@ -60,19 +65,35 @@ func (s *Store) List() ([]ConnectionMeta, error) {
 	return metas, nil
 }
 
-// Get reads and decrypts a single connection by ID.
+// decryptErrorMessage renders a DecryptMigrating/Decrypt failure as the
+// user-facing message shown in place of a vanished connection.
+func decryptErrorMessage(err error) string {
+	if errors.Is(err, crypto.ErrKeyMismatch) {
+		return "Can't be decrypted — the encryption key for this machine has changed. Re-create this connection."
+	}
+	return "Can't be decrypted — the connection file is unreadable."
+}
+
+// Get reads and decrypts a single connection by ID. Files still encrypted
+// under a legacy pre-keychain-migration key are transparently upgraded to the
+// current master key (docs/specs/keychain-master-key.md §6).
 func (s *Store) Get(id string) (Connection, error) {
 	var c Connection
 	enc, err := os.ReadFile(s.path(id))
 	if err != nil {
 		return c, err
 	}
-	plain, err := crypto.Decrypt(enc)
+	plain, migrated, err := crypto.DecryptMigrating(enc)
 	if err != nil {
 		return c, fmt.Errorf("decrypt connection %s: %w", id, err)
 	}
 	if err := json.Unmarshal(plain, &c); err != nil {
 		return c, err
+	}
+	if migrated {
+		if serr := s.save(c); serr != nil {
+			log.Printf("bigphant: failed to re-encrypt migrated connection %s: %v", id, serr)
+		}
 	}
 	return c, nil
 }

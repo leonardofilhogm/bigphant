@@ -1,19 +1,18 @@
 package license
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"bigphant/internal/crypto"
 )
 
 // Claims are the signed license blob payload (§5.2).
@@ -26,14 +25,6 @@ type Claims struct {
 	MaxDevices      int        `json:"max_devices"`
 	LastValidatedAt int64      `json:"last_validated_at"`
 	LicenseKey      string     `json:"license_key,omitempty"`
-}
-
-// licenseKey is a separate static AES key for license.enc (same weakness as connections).
-var licenseKey = [32]byte{
-	0x42, 0x69, 0x67, 0x70, 0x68, 0x61, 0x6e, 0x74,
-	0x2d, 0x6c, 0x69, 0x63, 0x2d, 0x73, 0x74, 0x61,
-	0x74, 0x69, 0x63, 0x2d, 0x6b, 0x65, 0x79, 0x2d,
-	0x76, 0x30, 0x32, 0x2d, 0x61, 0x65, 0x73, 0x32,
 }
 
 // Store persists the encrypted JWT at ~/Library/Application Support/Bigphant/license.enc.
@@ -76,7 +67,7 @@ func (s *Store) Load() (*Claims, string, error) {
 		}
 		return nil, "", err
 	}
-	plain, err := decrypt(enc)
+	plain, migrated, err := crypto.DecryptMigrating(enc)
 	if err != nil {
 		return nil, "", err
 	}
@@ -85,11 +76,19 @@ func (s *Store) Load() (*Claims, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if migrated {
+		// Upgrade the file to the master key now that we've proven the
+		// plaintext is a valid license token. Best-effort: a save failure
+		// here just means migration retries on the next load.
+		if serr := s.Save(tokenStr); serr != nil {
+			log.Printf("bigphant: failed to re-encrypt migrated license: %v", serr)
+		}
+	}
 	return claims, tokenStr, nil
 }
 
 func (s *Store) Save(token string) error {
-	enc, err := encrypt([]byte(token))
+	enc, err := crypto.Encrypt([]byte(token))
 	if err != nil {
 		return err
 	}
@@ -128,39 +127,6 @@ func (s *Store) VerifyAndSave(token string) (*Claims, error) {
 		return nil, err
 	}
 	return claims, nil
-}
-
-func encrypt(plaintext []byte) ([]byte, error) {
-	block, err := aes.NewCipher(licenseKey[:])
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, err
-	}
-	return aead.Seal(nonce, nonce, plaintext, nil), nil
-}
-
-func decrypt(data []byte) ([]byte, error) {
-	block, err := aes.NewCipher(licenseKey[:])
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	ns := aead.NonceSize()
-	if len(data) < ns {
-		return nil, errors.New("license ciphertext too short")
-	}
-	nonce, ciphertext := data[:ns], data[ns:]
-	return aead.Open(nil, nonce, ciphertext, nil)
 }
 
 // ExpiresUnix returns subscription expiry or 0.

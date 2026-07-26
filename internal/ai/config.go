@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -25,6 +26,28 @@ type Config struct {
 	APIKey string `json:"api_key"`
 	Model  string `json:"model"` // OpenRouter model slug, e.g. "anthropic/claude-sonnet-4"
 }
+
+// DataPolicy bounds how much of a query result is allowed to leave the machine.
+// The policy itself is a plaintext preference stored in settings.json (see
+// settings.AppSettings.AIDataPolicy); this type is the enforcement-side mirror.
+//
+// Enforcement is structural, not advisory: PolicyPropose withholds the SQL tool
+// from the request entirely, and PolicyExecuteBlind drops row values in
+// formatRows before they are ever marshaled. Neither relies on the model
+// honoring an instruction.
+type DataPolicy string
+
+const (
+	// PolicyPropose gives the model no tool — it can only write SQL for the
+	// user to run. Nothing executes and only the schema context is transmitted.
+	PolicyPropose DataPolicy = "propose"
+	// PolicyExecuteBlind runs the query and shows rows to the user locally, but
+	// sends the model only column names and a row count.
+	PolicyExecuteBlind DataPolicy = "execute_blind"
+	// PolicyFull sends result rows to the provider so the model can summarize
+	// and answer questions about the data itself.
+	PolicyFull DataPolicy = "full"
+)
 
 // ConfigStore reads/writes the encrypted ai.enc file.
 type ConfigStore struct {
@@ -54,12 +77,17 @@ func (s *ConfigStore) Load() (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	plain, err := crypto.Decrypt(enc)
+	plain, migrated, err := crypto.DecryptMigrating(enc)
 	if err != nil {
 		return cfg, err
 	}
 	if err := json.Unmarshal(plain, &cfg); err != nil {
 		return cfg, err
+	}
+	if migrated {
+		if serr := s.Save(cfg); serr != nil {
+			log.Printf("bigphant: failed to re-encrypt migrated AI config: %v", serr)
+		}
 	}
 	return cfg, nil
 }

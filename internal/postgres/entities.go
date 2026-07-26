@@ -242,6 +242,13 @@ func (c *Conn) EntityDefinition(_ /* database */, schema, kind, name string) (st
 	defer cancel()
 
 	switch kind {
+	case "table":
+		ts, err := c.DescribeTable(schema, name)
+		if err != nil {
+			return "", err
+		}
+		return buildPostgresCreateTable(schema, name, ts), nil
+
 	case "view", "materialized_view":
 		relkind := "v"
 		if kind == "materialized_view" {
@@ -329,6 +336,59 @@ func (c *Conn) EntityDefinition(_ /* database */, schema, kind, name string) (st
 	default:
 		return "", fmt.Errorf("unsupported entity kind %q", kind)
 	}
+}
+
+// buildPostgresCreateTable assembles a CREATE TABLE statement from the same
+// introspection DescribeTable uses. It's not pg_dump-perfect (no partitioning,
+// tablespaces, or FK constraints) but matches the fidelity the structure view
+// already relies on.
+func buildPostgresCreateTable(schema, table string, ts dbtypes.TableStructure) string {
+	pkSet := map[string]bool{}
+	for _, col := range ts.PrimaryKey {
+		pkSet[col] = true
+	}
+
+	lines := make([]string, 0, len(ts.Columns)+1)
+	for _, col := range ts.Columns {
+		line := "    " + quoteIdent(col.Name) + " " + col.Type
+		if !col.Nullable {
+			line += " NOT NULL"
+		}
+		if col.Default != nil {
+			line += " DEFAULT " + *col.Default
+		}
+		lines = append(lines, line)
+	}
+	if len(ts.PrimaryKey) > 0 {
+		pkCols := make([]string, len(ts.PrimaryKey))
+		for i, c := range ts.PrimaryKey {
+			pkCols[i] = quoteIdent(c)
+		}
+		lines = append(lines, "    PRIMARY KEY ("+strings.Join(pkCols, ", ")+")")
+	}
+
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "CREATE TABLE %s.%s (\n", quoteIdent(schema), quoteIdent(table))
+	buf.WriteString(strings.Join(lines, ",\n"))
+	buf.WriteString("\n);")
+
+	for _, idx := range ts.Indexes {
+		if len(idx.Columns) == 1 && pkSet[idx.Columns[0]] {
+			continue // primary key already covered above
+		}
+		idxCols := make([]string, len(idx.Columns))
+		for i, c := range idx.Columns {
+			idxCols[i] = quoteIdent(c)
+		}
+		prefix := "CREATE INDEX"
+		if idx.Unique {
+			prefix = "CREATE UNIQUE INDEX"
+		}
+		fmt.Fprintf(&buf, "\n%s %s ON %s.%s (%s);",
+			prefix, quoteIdent(idx.Name), quoteIdent(schema), quoteIdent(table), strings.Join(idxCols, ", "))
+	}
+
+	return buf.String()
 }
 
 func splitRoutineName(name string) (base, args string) {

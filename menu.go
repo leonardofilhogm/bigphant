@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bigphant/internal/settings"
+
 	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/menu/keys"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -68,6 +70,7 @@ func (a *App) buildMenu() *menu.Menu {
 	// ── Connections ─────────────────────────────────────────────────────────
 	conns := m.AddSubmenu("Connections")
 	conns.AddText("Switch Connection…", keys.CmdOrCtrl("k"), emit("menu:switch-connection"))
+	conns.AddText("Switch Database…", keys.Combo("k", keys.CmdOrCtrlKey, keys.ShiftKey), emit("menu:switch-database"))
 	conns.AddSeparator()
 	conns.AddText("Log Out", nil, emit("menu:logout"))
 
@@ -77,6 +80,30 @@ func (a *App) buildMenu() *menu.Menu {
 	maint.AddText("Create Database…", nil, emit("menu:maint-database"))
 	maint.AddText("Server Activity…", nil, emit("menu:maint-activity"))
 	maint.AddText("Database Maintenance…", nil, emit("menu:maint-tools"))
+
+	// ── AI ──────────────────────────────────────────────────────────────────
+	// The privacy controls live here rather than buried in the Settings dialog
+	// because they decide what leaves the machine — see
+	// docs/specs/ai-privacy-controls.md. Checked state is read from a.settings,
+	// which is why startup rebuilds this menu once the store has loaded.
+	aiMenu := m.AddSubmenu("AI")
+	aiMenu.AddText("AI Settings…", keys.Combo("a", keys.CmdOrCtrlKey, keys.ShiftKey), emit("menu:ai-settings"))
+	aiMenu.AddSeparator()
+	// Emits the value the click should produce, not the current one: checked is
+	// !AIAutoApprove, so toggling lands on AIAutoApprove itself.
+	aiMenu.AddCheckbox("Require approval before each query", !a.settings.AIAutoApprove, nil,
+		emitData("menu:ai-approval", a.settings.AIAutoApprove))
+	aiMenu.AddSeparator()
+	policyMenu := aiMenu.AddSubmenu("Data policy")
+	p := a.settings.ResolvedAIDataPolicy()
+	policyMenu.AddRadio("Propose only — never runs SQL", p == settings.AIPolicyPropose, nil,
+		emitData("menu:ai-policy", settings.AIPolicyPropose))
+	policyMenu.AddRadio("Execute, no data returned to AI", p == settings.AIPolicyExecuteBlind, nil,
+		emitData("menu:ai-policy", settings.AIPolicyExecuteBlind))
+	policyMenu.AddRadio("Full analysis — sends rows to AI", p == settings.AIPolicyFull, nil,
+		emitData("menu:ai-policy", settings.AIPolicyFull))
+	aiMenu.AddSeparator()
+	aiMenu.AddText("Edit Database Context…", nil, emit("menu:ai-context"))
 
 	// ── Window (native Minimize/Zoom/Fullscreen) ────────────────────────────
 	m.Append(menu.WindowMenu())

@@ -22,6 +22,14 @@ export function ApplyGrants(arg1) {
   return window['go']['main']['App']['ApplyGrants'](arg1);
 }
 
+export function ApproveAISQL(arg1, arg2) {
+  return window['go']['main']['App']['ApproveAISQL'](arg1, arg2);
+}
+
+export function CheckForUpdates() {
+  return window['go']['main']['App']['CheckForUpdates']();
+}
+
 export function CommitTransaction() {
   return window['go']['main']['App']['CommitTransaction']();
 }
@@ -62,8 +70,24 @@ export function DescribeTable(arg1, arg2) {
   return window['go']['main']['App']['DescribeTable'](arg1, arg2);
 }
 
+export function DropDatabase(arg1, arg2) {
+  return window['go']['main']['App']['DropDatabase'](arg1, arg2);
+}
+
+export function DropTable(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['DropTable'](arg1, arg2, arg3, arg4);
+}
+
 export function DropUser(arg1, arg2) {
   return window['go']['main']['App']['DropUser'](arg1, arg2);
+}
+
+export function DuplicateTable(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['DuplicateTable'](arg1, arg2, arg3, arg4);
+}
+
+export function EmptyTable(arg1, arg2, arg3) {
+  return window['go']['main']['App']['EmptyTable'](arg1, arg2, arg3);
 }
 
 export function EnableAIAssistant(arg1) {
@@ -98,6 +122,14 @@ export function GetAIConfig() {
   return window['go']['main']['App']['GetAIConfig']();
 }
 
+export function GetAIPolicy() {
+  return window['go']['main']['App']['GetAIPolicy']();
+}
+
+export function GetAppVersion() {
+  return window['go']['main']['App']['GetAppVersion']();
+}
+
 export function GetCheckoutURL() {
   return window['go']['main']['App']['GetCheckoutURL']();
 }
@@ -112,6 +144,10 @@ export function GetLicense() {
 
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
+}
+
+export function GetUpdateStatus() {
+  return window['go']['main']['App']['GetUpdateStatus']();
 }
 
 export function InsertRow(arg1, arg2, arg3) {
@@ -186,8 +222,28 @@ export function PreviewAlterTable(arg1) {
   return window['go']['main']['App']['PreviewAlterTable'](arg1);
 }
 
+export function PreviewDropDatabase(arg1) {
+  return window['go']['main']['App']['PreviewDropDatabase'](arg1);
+}
+
+export function PreviewDropTable(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PreviewDropTable'](arg1, arg2, arg3);
+}
+
+export function PreviewEmptyTable(arg1, arg2) {
+  return window['go']['main']['App']['PreviewEmptyTable'](arg1, arg2);
+}
+
+export function PreviewTruncateTable(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PreviewTruncateTable'](arg1, arg2, arg3);
+}
+
 export function RemoveLicense() {
   return window['go']['main']['App']['RemoveLicense']();
+}
+
+export function RenameTable(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RenameTable'](arg1, arg2, arg3);
 }
 
 export function RequestFreeLicense(arg1) {
@@ -226,6 +282,10 @@ export function SetAIConfig(arg1, arg2) {
   return window['go']['main']['App']['SetAIConfig'](arg1, arg2);
 }
 
+export function SetAIPolicy(arg1, arg2) {
+  return window['go']['main']['App']['SetAIPolicy'](arg1, arg2);
+}
+
 export function SetActiveDatabase(arg1) {
   return window['go']['main']['App']['SetActiveDatabase'](arg1);
 }
@@ -242,8 +302,20 @@ export function ShouldInterceptClose() {
   return window['go']['main']['App']['ShouldInterceptClose']();
 }
 
+export function SkipUpdateVersion(arg1) {
+  return window['go']['main']['App']['SkipUpdateVersion'](arg1);
+}
+
+export function TableDDL(arg1, arg2) {
+  return window['go']['main']['App']['TableDDL'](arg1, arg2);
+}
+
 export function TestConnection(arg1) {
   return window['go']['main']['App']['TestConnection'](arg1);
+}
+
+export function TruncateTable(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['TruncateTable'](arg1, arg2, arg3, arg4);
 }
 
 export function UpdateConnection(arg1, arg2) {

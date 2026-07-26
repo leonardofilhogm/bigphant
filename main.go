@@ -4,8 +4,6 @@ import (
 	"context"
 	"embed"
 
-	"bigphant/internal/license"
-
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -45,7 +43,6 @@ func main() {
 		OnShutdown:       app.shutdown,
 		OnBeforeClose: func(ctx context.Context) bool {
 			if app.ShouldInterceptClose() {
-				license.SetPendingCloseUpsell(true)
 				runtime.EventsEmit(ctx, "license:close-upsell")
 				return true
 			}
